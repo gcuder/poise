@@ -52,7 +52,7 @@ const GROUPS = [["General", [
   { id: "checks", sign: "file-check", title: "After each edit", lede: "These commands run on the edited file, in this order.", blocks: [
     { path: "checks", sorted: true, title: "Commands", add: "Add command", none: "No command runs.", over: "Command after each edit", name: (row) => join([row.command, ...(row.args ?? [])]), text: (row) => `Runs on ${and(row.extensions ?? []) || "no"} files`, blank: { extensions: [], command: "", args: ["{file}"] },
       columns: [{ key: "command", label: "Command", kind: "command", hint: "{file} stands for the edited file." }, { key: "extensions", label: "File extensions", kind: "words", placeholder: ".py" }] },
-    { title: "Limits", fields: [{ path: "check_timeout_seconds", kind: "number", label: "Timeout per command", unit: "seconds" }, { path: "vendored", kind: "lines", label: "Excluded folders", hint: "Folders of copied-in code, one per line. No check runs on their files, and they never count towards a plan." }] }] },
+    { title: "Limits", fields: [{ path: "check_timeout_seconds", kind: "number", label: "Timeout per command", unit: "seconds" }] }] },
   { id: "guard", sign: "shield", title: "Shell guard", lede: "Stops an agent before it runs a command that can do harm. Use one regular expression per line.", blocks: [
     { title: "Commands to block", hint: "rm -rf / and DROP DATABASE are always blocked.", fields: [{ path: "guard.dangerous", kind: "lines", label: "Commands to block", bare: true }] },
     { title: "Protect secret output", hint: "Commands that would print a secret. Printing .env is always blocked.", fields: [{ path: "guard.secrets", kind: "lines", label: "Protect secret output", bare: true }] }] }]]];

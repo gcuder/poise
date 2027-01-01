@@ -32,11 +32,6 @@ export const baseConfig = {
   commands: { run: '', test: '', lint: '', typecheck: '', format: '', deploy: '' },
   checks: [],
 };
-// What slop-guard's installer leaves in a repository, reduced to the files poise recognises a pack by.
-export const slopGuardPack = {
-  python: { '__main__.py': 'raise SystemExit(0)\n', 'cli.py': 'import argparse\nparser = argparse.ArgumentParser(prog="slop-guard")\n' },
-  oxlint: { 'index.ts': 'export default { meta: { name: "slop-guard" }, rules: {} };\n', 'smells/index.ts': 'export default { meta: { name: "slop-guard-smells" } };\n' },
-};
 export function poiseCli(root, ...args) {
   return spawnSync('python3', [poise, ...args, '--repo', root], { encoding: 'utf8' });
 }

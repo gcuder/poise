@@ -178,20 +178,6 @@ test('committing the harness itself is not a multi-file change', async (t) => {
   assert.deepEqual([result.status, result.stderr], [0, '']);
 });
 
-test('code copied into a vendored directory is not a multi-file change, at edit or at commit', async (t) => {
-  const w = await workspace(t);
-  const pack = ['tools/slop_guard/cli.py', 'tools/slop_guard/rule.py', 'tools/slop_guard/rules/no_exec.py', 'tools/slop_guard/rules/no_any.py'];
-  for (const path of pack) await w.put(path, 'x = 1\n');
-  w.git(['add', '-A']);
-  assert.equal(w.gate('--staged', {}, { CLAUDECODE: '1' }).status, 1);
-  await configure(w.root, (c) => { c.vendored = ['tools/slop_guard']; });
-  assert.deepEqual(pack.map((path) => w.edit(path).status), [0, 0, 0, 0]);
-  const result = w.gate('--staged', {}, { CLAUDECODE: '1' });
-  assert.deepEqual([result.status, result.stderr], [0, '']);
-  // A directory that only starts with the same name is still the project's own.
-  assert.deepEqual(['tools/slop_guard_extras/a.py', 'tools/slop_guard_extras/b.py', 'tools/slop_guard_extras/c.py'].map((path) => w.edit(path).status), [0, 0, 2]);
-});
-
 test('two source files, or only tests, commit without a plan', async (t) => {
   const w = await workspace(t);
   for (const path of ['app/services/a.py', 'app/services/b.py', 'tests/test_a.py', 'tests/test_b.py', 'tests/test_c.py', 'docs/notes.md']) await w.put(path, 'x = 1\n');
