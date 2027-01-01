@@ -190,7 +190,8 @@ test('dashboard: what the settings page accepts, poise accepts', async (t) => {
   const good = await w.config();
   const cases = [{}, { agents: ['nobody'] }, { layers: 'db' }, { layers: [1] }, { layers: ['api'] }, { restricted_packages: [{ package: 'x' }] },
     { forbidden_packages: [{ package: 'x' }] }, { style: { ...good.style, banned_logging: [{ pattern: '(' }] } },
-    { plan_gate: { ...good.plan_gate, review: 'yes' } }, { checks: [{ command: 'ruff' }] }].map((change) => ({ ...good, ...change }));
+    { plan_gate: { ...good.plan_gate, review: 'yes' } }, { checks: [{ command: 'ruff' }] },
+    { vendored: 'tools/slop_guard' }, { vendored: ['../elsewhere'] }, { vendored: ['/opt/rules'] }].map((change) => ({ ...good, ...change }));
   const script = `import json, sys
 sys.path[:0] = [${JSON.stringify(join(skill, 'scripts'))}]
 import poise

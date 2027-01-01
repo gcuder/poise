@@ -12,7 +12,8 @@ and the style linter. It prints only what needs fixing.
                            which Claude Code and Codex show to the model
 
 The edit has already happened: a non-zero exit reports, it does not undo.
-Files under docs/, outside the repo, or deleted are skipped.
+Files under docs/ or a `vendored` directory, outside the repo, or deleted are
+skipped.
 
 Silence with POISE_CHECKS=0.
 """
@@ -75,7 +76,7 @@ def findings(path: Path) -> list[str]:
 def report(files: list[Path]) -> str:
     sections: list[str] = []
     for path in dict.fromkeys(files):
-        if not path.is_file() or "docs" in _source.rel(path).parts[:1]:
+        if not path.is_file() or "docs" in _source.rel(path).parts[:1] or _source.is_vendored(path):
             continue
         found = findings(path)
         if found:

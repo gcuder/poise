@@ -42,6 +42,10 @@ DEFAULTS: dict = {
     # string; {file} becomes the absolute path as one argument.
     "checks": [],                # [{"extensions": [".py"], "command": "ruff", "args": ["format", "{file}"]}]
     "check_timeout_seconds": 120,
+    # Directories of code copied in from elsewhere, such as a vendored rule pack
+    # (tools/slop_guard). No check runs on their files and the plan gate does not
+    # count them. Repo-relative.
+    "vendored": [],
     # Extra command-guard patterns (regular expressions), added to the built-ins.
     "guard": {"dangerous": [], "secrets": []},
     # review: true — a plan opens the gate only once a person approved it in the

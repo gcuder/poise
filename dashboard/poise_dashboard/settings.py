@@ -24,7 +24,7 @@ EDITABLE = {
     "repo_name", "description", "language", "agents", "layers", "cross_cutting", "restricted_packages", "forbidden_packages",
     "style.max_file_lines", "style.source_extensions", "style.banned_logging", "style.logger_hint", "style.naming_rules",
     "style.component_rules", "commands.run", "commands.test", "commands.lint", "commands.typecheck", "commands.format",
-    "commands.deploy", "checks", "check_timeout_seconds", "guard.dangerous", "guard.secrets", "plan_gate.threshold",
+    "commands.deploy", "checks", "check_timeout_seconds", "vendored", "guard.dangerous", "guard.secrets", "plan_gate.threshold",
     "plan_gate.stale_days", "plan_gate.commit", "plan_gate.review", "docs.frontmatter",
 }
 
@@ -158,6 +158,11 @@ def problems(config: dict) -> dict[str, str]:
     for path in ("guard.dangerous", "guard.secrets"):
         for pattern in value_of(path) or []:
             note(path, _pattern(pattern) and f"{pattern}: {_pattern(pattern)}")
+    if value_of("vendored") is not None:
+        folders = value_of("vendored")
+        inside = isinstance(folders, list) and all(
+            isinstance(f, str) and f.strip("./") and not f.startswith("/") and ".." not in f.split("/") for f in folders)
+        note("vendored", "" if inside else "Use folders inside the project, one per line, such as tools/slop_guard.")
     for path, least in (("style.max_file_lines", 1), ("plan_gate.threshold", 0), ("plan_gate.stale_days", 1), ("check_timeout_seconds", 1)):
         value = value_of(path)
         if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < least):

@@ -61,8 +61,48 @@ test('detect proposes no lint or format command for a tool the repo does not hav
   const w = await workspace(t);
   await w.put('package.json', '{"scripts": {"test": "node --test"}}');
   const config = JSON.parse(w.cli('detect').stdout);
-  assert.deepEqual([config.language, config.checks], ['javascript', []]);
+  assert.deepEqual([config.language, config.checks, config.vendored], ['javascript', [], []]);
   assert.deepEqual(config.commands, { run: '', test: 'npm test', lint: '', typecheck: '', format: '', deploy: '' });
+});
+
+test('a vendored slop-guard pack is run as a check, and its own files are not the project\'s source', async (t) => {
+  const w = await workspace(t);
+  await w.put('pyproject.toml', '[project]\nname = "shop"\n');
+  await w.put('app/db/models.py', 'x = 1\n');
+  await w.put('tools/slop_guard/__main__.py', 'raise SystemExit(0)\n');
+  await w.put('tools/oxlint/slop-guard/index.ts', 'export default {};\n');
+  const detected = w.cli('detect');
+  const config = JSON.parse(detected.stdout);
+  assert.deepEqual(config.checks.map((c) => [c.extensions[0], c.command, ...c.args]).slice(-2),
+    [['.py', 'python3', '-m', 'tools.slop_guard', '{file}'], ['.ts', 'npx', 'oxlint', '{file}']]);
+  assert.deepEqual(config.vendored, ['tools/slop_guard', 'tools/oxlint/slop-guard']);
+  assert.match(detected.stderr, /candidates for `layers`, most basic first\): app\/db\n/);
+  assert.match(detected.stderr, /slop-guard found in tools\/slop_guard: `checks` runs it on every edited file/);
+});
+
+test('doctor says when a vendored slop-guard pack is not run, not loaded or not listed', async (t) => {
+  const w = await workspace(t);
+  await generate(w.root);
+  const slop = () => w.cli('doctor').stdout.split('\n').filter((line) => line.includes('slop-guard'));
+  assert.deepEqual(slop(), []);
+  await w.put('tools/slop_guard/__main__.py', 'raise SystemExit(0)\n');
+  await w.put('tools/oxlint/slop-guard/index.ts', 'export default {};\n');
+  const missing = slop().join('\n');
+  assert.match(missing, /vendored in tools\/slop_guard but nothing in `checks` runs it: add \{"extensions": \["\.py"\], "command": "python3", "args": \["-m", "tools\.slop_guard", "\{file\}"\]\} to poise\.json/);
+  assert.match(missing, /vendored in tools\/slop_guard but `vendored` does not list it, so its files are checked and counted by the plan gate/);
+  assert.match(missing, /vendored in tools\/oxlint\/slop-guard but no Oxlint config loads it, so its rules do not run: add it under `jsPlugins` in \.oxlintrc\.json/);
+
+  await w.put('.oxlintrc.json', '{"jsPlugins": [{"name": "slop-guard", "specifier": "./tools/oxlint/slop-guard/index.ts"}]}');
+  const config = await w.json('poise.json');
+  config.vendored = ['tools'];
+  config.checks = [{ extensions: ['.py'], command: '.venv/bin/python', args: ['-m', 'tools.slop_guard', '{file}'] },
+    { extensions: ['.ts'], command: 'npx', args: ['oxlint', '{file}'] }];
+  await w.put('poise.json', JSON.stringify(config));
+  assert.deepEqual(slop(), []);
+
+  config.vendored = ['../elsewhere'];
+  await w.put('poise.json', JSON.stringify(config));
+  assert.match(w.cli('doctor').stdout, /poise\.json: vendored: must be a list of directories inside the repo/);
 });
 
 test('init renders every mechanical file and names exactly what is left to fill in', async (t) => {

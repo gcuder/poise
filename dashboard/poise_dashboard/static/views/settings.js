@@ -40,7 +40,8 @@ const SECTIONS = [
   { id: "checks", title: "After every edit", fields: [
     { path: "checks", kind: "rows", label: "Commands to run on the file", add: "Add a command", blank: { extensions: [], command: "", args: ["{file}"] }, columns: [
       { key: "line", label: "Command", kind: "command", mono: true, wide: true }, { key: "extensions", label: "For files ending in", kind: "words", placeholder: ".py" }], hint: "{file} stands for the edited file. They run in this order." },
-    { path: "check_timeout_seconds", kind: "number", label: "Stop a command after", unit: "seconds" }] },
+    { path: "check_timeout_seconds", kind: "number", label: "Stop a command after", unit: "seconds" },
+    { path: "vendored", kind: "lines", label: "Folders of copied-in code", hint: "One per line, such as tools/slop_guard. No check runs on their files, and they never count towards a plan." }] },
   { id: "guard", title: "Shell guard", fields: [
     { path: "guard.dangerous", kind: "lines", label: "Commands to block", hint: "Regular expressions, one per line. rm -rf / and DROP DATABASE are always blocked." },
     { path: "guard.secrets", kind: "lines", label: "Secrets to keep out of the output", hint: "Regular expressions for commands that would print a secret. Printing .env is always blocked." }] },

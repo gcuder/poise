@@ -106,6 +106,12 @@ Everything poise enforces is data in `poise.json`. To change a rule, edit it. No
 | `make gc` | Reports finished plans, stale docs and broken links |
 | Say `upgrade harness` | Updates the harness to a newer poise. Your rules and docs are kept. `poise upgrade` in your terminal does it too, and `poise doctor` lists what is missing |
 
+### More rules: slop-guard
+
+[slop-guard](https://github.com/gcuder/slop-guard) is a separate pack of lint rules for Python, TypeScript and JavaScript: untyped inputs, unchecked casts, swallowed exceptions, code smells. Add it with `npx skills add gcuder/slop-guard` and say `set up slop-guard`.
+
+poise finds the copy in `tools/` and runs it like your linter: on each file after an edit, and on the staged files at commit. The copied rule files are listed under `vendored` in `poise.json`, so no check runs on them and they never count towards a plan. `poise doctor` tells you if the pack is there but not running.
+
 ### See it all in your browser
 
 The [dashboard](dashboard/) shows your docs, plans, findings and rules, for all your projects and their worktrees. Review a plan there, or change `poise.json` in a form that shows the exact change before saving. Type this in any folder:
