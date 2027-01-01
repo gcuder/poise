@@ -73,7 +73,9 @@ test('command guards block without echoing credentials; safe bash is unaffected'
   }
   const secret = await handler({ toolName: 'bash', input: { command: 'echo password=VERY_SECRET_LITERAL' } }, f.ctx);
   assert.doesNotMatch(secret.reason, /VERY_SECRET_LITERAL/);
-  assert.equal(await handler({ toolName: 'bash', input: { command: 'git status' } }, f.ctx), undefined);
+  for (const command of ['git status', 'rm -rf build/', 'rm -rf /tmp/scratch/out', 'rm -rf ./dist']) {
+    assert.equal(await handler({ toolName: 'bash', input: { command } }, f.ctx), undefined, command);
+  }
   assert.equal((await handler({ toolName: 'powershell', input: { command: 'DROP TABLE prod' } }, f.ctx)).block, true);
 });
 

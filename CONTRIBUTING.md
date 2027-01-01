@@ -64,10 +64,23 @@ npm ci --ignore-scripts
 make test
 ```
 
-The suite renders the Pi templates, invokes native handlers with real Python
-scripts and Pi's mutation queue, exercises installation in isolated temporary
-directories, and typechecks the extension against the pinned Pi 0.99.2 API.
-It requires no model credentials and does not modify personal installs.
+The suite renders the templates and drives them the way each agent does:
+
+- **Core scripts** — the OKF bundle, plan capture and archival, and the Python
+  boundary checker run as real Python against a throwaway git repo.
+- **Claude Code and Codex** — the hook scripts run under Bash with the JSON
+  each agent sends on stdin; tests assert the exit code and the stream the
+  model actually reads.
+- **OpenCode and Pi** — the TypeScript adapters are typechecked against the
+  pinned agent APIs (`@opencode-ai/plugin` 1.19.4, Pi 0.99.2) and their hooks
+  are invoked with typed inputs. Pi also loads through its real extension
+  loader and mutation queue.
+- **Installer** — exercised in isolated temporary directories.
+
+It requires no model credentials and does not modify personal installs. No
+test starts a live agent session, so when you change how a hook reports back,
+check the agent's hook documentation for what that event delivers to the
+model: a hook that prints to the wrong stream still runs and still exits 0.
 The pinned upstream Pi 0.99.2 test dependency currently shrinkwraps
 `brace-expansion` 5.0.9, which `npm audit` flags for denial-of-service issues.
 This is a dev-only upstream dependency, not shipped in generated harnesses;

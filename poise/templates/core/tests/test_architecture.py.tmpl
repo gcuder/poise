@@ -9,74 +9,60 @@ Layer model: {{LAYER_MODEL_INLINE}}
 Failures include remediation instructions for self-correction.
 """
 
-import ast
 import subprocess
 import sys
 from pathlib import Path
 
-import pytest
-
 REPO_ROOT = Path(__file__).parent.parent
-LAYERS: list[str] = [{{LAYERS_LIST}}]
-CROSS_CUTTING: set[str] = {{{CROSS_CUTTING_SET}}}
-SKIP_DIRS: set[str] = {
-    ".venv", "__pycache__", ".git", "tests", "scripts",
-    "migrations", "node_modules", "dist", ".worktrees",
-}
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+
+# One rule set: the tests read the layer model, the skip list and the import
+# parser from the linter, so the two can never disagree.
+import check_architecture as arch  # noqa: E402
+import gc_static  # noqa: E402
 
 
 def app_files() -> list[Path]:
-    return [
-        f for f in REPO_ROOT.rglob("*.{{FILE_EXTENSION}}")
-        if not any(s in f.parts for s in SKIP_DIRS)
-    ]
+    return [f for f in REPO_ROOT.rglob("*.py") if arch.is_checked(f)]
 
 
-def layer_of(filepath: Path) -> str | None:
-    for layer in LAYERS:
-        if layer in filepath.parts:
-            return layer
-    return None
+layer_of = arch.layer_of
 
 
 def imports_in(filepath: Path) -> list[tuple[str, int]]:
-    try:
-        tree = ast.parse(filepath.read_text())
-    except SyntaxError:
-        return []
-    result: list[tuple[str, int]] = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                result.append((alias.name.split(".")[0], node.lineno))
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            result.append((node.module.split(".")[0], node.lineno))
-    return result
+    """(dotted name, line) for every absolute import in the file."""
+    return [(dotted, lineno) for dotted, lineno, level in arch.collect_imports(filepath) if not level]
+
+
+def imports_package(dotted: str, package: str) -> bool:
+    """True when `dotted` is `package` or one of its submodules."""
+    return dotted == package or dotted.startswith(package + ".")
 
 
 # ── Layer boundary ─────────────────────────────────────────────────────────
 
 
-def test_no_downstream_imports():
-    """No layer may import from a layer that is downstream of it."""
+def test_no_later_layer_imports():
+    """A layer may import from any layer before it, never from one after it."""
     violations: list[str] = []
     for filepath in app_files():
         file_layer = layer_of(filepath)
         if file_layer is None:
             continue
-        file_idx = LAYERS.index(file_layer)
-        for module_root, lineno in imports_in(filepath):
-            if module_root in CROSS_CUTTING or module_root not in LAYERS:
+        file_idx = arch.LAYERS.index(file_layer)
+        for dotted, lineno, level in arch.collect_imports(filepath):
+            module = arch.imported_module(dotted, level, filepath)
+            if module is None or module in arch.CROSS_CUTTING:
                 continue
-            if LAYERS.index(module_root) > file_idx:
+            if arch.LAYERS.index(module) > file_idx:
                 violations.append(
                     f"\n  {filepath.relative_to(REPO_ROOT)}:{lineno}\n"
-                    f"    '{file_layer}/' → '{module_root}/' (downstream)\n"
-                    f"    Fix: expose behaviour through an intermediate layer.\n"
+                    f"    '{file_layer}/' → '{module}/' (a later layer)\n"
+                    f"    Fix: move the shared behaviour into an earlier layer.\n"
                     f"    See docs/architecture.md#layer-model."
                 )
     assert not violations, (
-        f"\n\nDOWNSTREAM IMPORT VIOLATIONS ({len(violations)} found):"
+        f"\n\nLAYER ORDER VIOLATIONS ({len(violations)} found):"
         + "".join(violations)
     )
 
@@ -90,8 +76,8 @@ def test_no_downstream_imports():
 #     for filepath in app_files():
 #         if layer_of(filepath) == "{{LAYER}}":
 #             continue
-#         for module_root, lineno in imports_in(filepath):
-#             if module_root == "{{PACKAGE}}":
+#         for dotted, lineno in imports_in(filepath):
+#             if imports_package(dotted, "{{PACKAGE}}"):
 #                 violations.append(f"  {filepath.relative_to(REPO_ROOT)}:{lineno}")
 #     assert not violations, (
 #         "\n\nBOUNDARY VIOLATION: {{PACKAGE}} outside {{LAYER}}/\n"
@@ -109,8 +95,8 @@ def test_no_downstream_imports():
 #     """{{PACKAGE}} must not appear anywhere in this repo."""
 #     violations = []
 #     for filepath in app_files():
-#         for module_root, lineno in imports_in(filepath):
-#             if module_root == "{{PACKAGE}}":
+#         for dotted, lineno in imports_in(filepath):
+#             if imports_package(dotted, "{{PACKAGE}}"):
 #                 violations.append(f"  {filepath.relative_to(REPO_ROOT)}:{lineno}")
 #     assert not violations, (
 #         "\n\nFORBIDDEN: {{PACKAGE}}\n" + "\n".join(violations)
@@ -140,19 +126,14 @@ def test_check_architecture_passes():
 
 
 def test_docs_links_exist():
-    """Markdown links in docs/ must point to files that exist."""
-    import re
-    broken: list[str] = []
-    link_re = re.compile(r'\[.*?\]\(([^)#]+)\)')
-    for md in (REPO_ROOT / "docs").rglob("*.md"):
-        for match in link_re.finditer(md.read_text()):
-            target = match.group(1)
-            if target.startswith("http"):
-                continue
-            if not (md.parent / target).resolve().exists():
-                broken.append(f"  {md.relative_to(REPO_ROOT)} → {target}")
+    """Markdown links in docs/ must point to files that exist.
+
+    Uses the gc sweep's link check, so code samples and OKF bundle-absolute
+    links (`/architecture.md`) are read the same way in both places.
+    """
+    broken = gc_static.check_broken_links()
     assert not broken, (
-        "\n\nBROKEN DOC LINKS:\n" + "\n".join(broken)
+        "\n\nBROKEN DOC LINKS:\n" + "\n".join(f"  {b}" for b in broken)
         + "\n\n  REMEDIATION: Update the link or create the missing file."
         "\n  Stale docs are bugs. See docs/workflows.md."
     )

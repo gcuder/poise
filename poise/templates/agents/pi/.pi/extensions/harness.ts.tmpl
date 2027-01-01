@@ -14,8 +14,10 @@ type Check = { extensions: string[]; command: string; args: string[] };
 const CHECKS: Check[] = {{PI_CHECKS_JSON}};
 // Python core checker, a language-specific checker, or null (report the gap).
 const ARCHITECTURE: Check | null = {{PI_ARCH_CHECK_JSON}};
+// `rm -rf` is blocked only when the target is /, ~, $HOME, ., .. or a bare *.
+// `rm -rf build/` and `rm -rf /tmp/scratch` are ordinary work and pass.
 const DANGEROUS = [
-  /\brm\s+[^;\n]*(?:-[a-z]*r[a-z]*f|-[a-z]*f[a-z]*r)[a-z]*\s+(?:\/|\*)/i,
+  /\brm\s+(?:-[a-z]+\s+)*-[a-z]*(?:r[a-z]*f|f[a-z]*r)[a-z]*\s+(?:--\s+)?["']?(?:\/|~|\$HOME|\.{1,2}|\*)\/?\*?["']?(?=\s|;|&|\||$)/i,
   /\bDROP\s+(?:TABLE|DATABASE)\b/i,
   {{DANGEROUS_PATTERNS_TS}}
 ];

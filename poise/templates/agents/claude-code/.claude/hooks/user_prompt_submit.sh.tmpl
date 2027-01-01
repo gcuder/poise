@@ -3,15 +3,15 @@
 #
 # UserPromptSubmit hook: fires before Claude sees the user's prompt.
 # Stdin is a JSON envelope from Claude Code. We forward it to the shared
-# nudge script; any stdout is injected into Claude's context as a system
-# reminder.
+# nudge script; its stdout is added to Claude's context.
 #
 # This is advisory. Exit 0 always — never block the user's prompt.
 
-set -euo pipefail
+set -uo pipefail
 
-if [ -x "$(command -v python3)" ]; then
-  python3 scripts/nudge_plan.py
+PROJECT_DIR="${CLAUDE_PROJECT_DIR:-$PWD}"
+if command -v python3 >/dev/null 2>&1; then
+  python3 "$PROJECT_DIR/scripts/nudge_plan.py" || true
 fi
 
 exit 0

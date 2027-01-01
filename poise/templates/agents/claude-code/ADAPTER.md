@@ -4,17 +4,22 @@
 
 | File | Purpose |
 |------|---------|
-| `.claude/settings.json` | Registers PostToolUse and PreToolUse hooks |
-| `.claude/hooks/post_write.sh` | Runs format → lint → arch check after every file write |
-| `.claude/hooks/pre_bash.sh` | Blocks destructive commands before execution (exit 2 = unconditional) |
+| `.claude/settings.json` | Registers the SessionStart, UserPromptSubmit, PreToolUse, PostToolUse and Stop hooks |
+| `.claude/hooks/session_start.sh` | Adds the harness brief (rules + active plan) to context via `scripts/session_brief.py` |
+| `.claude/hooks/user_prompt_submit.sh` | Plan directive + active-plan reminder via `scripts/nudge_plan.py` |
+| `.claude/hooks/pre_write_plan_gate.sh` | Plan gate via `scripts/require_plan.py`: blocks the third source file edited without a plan |
+| `.claude/hooks/pre_bash.sh` | Blocks destructive commands and commands that would print a credential |
+| `.claude/hooks/post_write.sh` | Runs format → lint → architecture → style after every file write and reports findings to the model |
 | `.claude/hooks/exit_plan_mode.sh` | Shim: `scripts/capture_plan.py` saves the approved plan as an OKF exec plan |
 | `.claude/hooks/stop_check_plans.sh` | Shim: `scripts/archive_plans.py --check` asks the agent once to commit a finished plan; the lefthook pre-commit does the move |
-| `.claude/commands/sync-docs.md` | `/project:sync-docs` — garbage collection sweep |
-| `.claude/commands/plan.md` | `/project:plan` — guided execution plan creation |
+| `.claude/hooks/stop_nudge.sh` | Docs reminder via `scripts/nudge_docs.py`, once per session |
+| `.claude/commands/sync-docs.md` | `/sync-docs` — garbage collection sweep |
+| `.claude/commands/plan.md` | Guided execution plan creation, for sessions that do not use plan mode |
 
 ## What it requires
 
 - `claude` CLI installed and authenticated (`claude --version`)
+- Python 3.10+ and Bash on PATH (every hook is a thin shell shim over `scripts/*.py`)
 - `lefthook` installed for pre-commit hooks (`brew install lefthook && lefthook install`)
 - Language-appropriate formatter and linter on PATH (ruff, eslint, golangci-lint, etc.)
 
@@ -31,23 +36,42 @@ This ensures Claude Code sessions always land on the shared entry file.
 
 ## Hook mechanism
 
-**PostToolUse**: fires after every `Write`, `Edit`, or `MultiEdit` tool call.
-Runs `post_write.sh` with the modified file path. Output is injected into
-Claude's context window — remediation messages are read automatically.
+Claude Code passes each hook one JSON object on **stdin** (`tool_input.file_path`,
+`tool_input.command`, `session_id`, …). It sets no `CLAUDE_TOOL_INPUT_*`
+environment variables. Hooks locate the repo through `$CLAUDE_PROJECT_DIR`,
+because a hook's working directory follows the session's `cd`.
 
-**PreToolUse**: fires before every `Bash` tool call.
-Exit code `2` is an unconditional block — Claude cannot override it.
-Used to prevent destructive commands (production DB drops, mass deletes, etc.)
+What the model sees depends on the event, so each hook uses the channel that
+event actually delivers:
+
+| Event | How the hook talks to the model |
+|---|---|
+| SessionStart, UserPromptSubmit | Plain stdout is added to context |
+| PreToolUse | Exit 2 blocks the call; **stderr** is the reason the model reads |
+| PostToolUse (`post_write.sh`) | Exit 2 + stderr puts the findings next to the tool result. The edit has already happened |
+| PostToolUse (`exit_plan_mode.sh`) | JSON `hookSpecificOutput.additionalContext` |
+| Stop | Exit 2 + stderr keeps the turn open. Plain stdout never reaches the model |
+
+The two Stop hooks each ask at most once: they do nothing when
+`stop_hook_active` is true, and the docs reminder also remembers the session.
 
 ## Commands
 
-Custom slash commands in `.claude/commands/` are invoked as `/project:<name>`.
+Files in `.claude/commands/` are invoked by name: `sync-docs.md` is
+`/sync-docs`. Claude Code has a built-in `/plan` that enters plan mode, and
+that is the recommended path: the `ExitPlanMode` hook saves the approved plan
+for you. `commands/plan.md` is the fallback for headless runs.
 
-- `/project:sync-docs` — read-only garbage collection sweep, produces drift report
-- `/project:plan` — reads architecture + quality docs, creates a checked-in plan
+## Escape hatches
+
+`POISE_BRIEF=0`, `POISE_NUDGE_PLAN=0`, `POISE_NUDGE_DOCS=0`, `POISE_GATE=0`,
+`POISE_CHECKS=0` (post-write checks).
 
 ## Known limitations
 
-- Hook scripts are bash — Windows users will need WSL or adaptation
-- `$CLAUDE_TOOL_INPUT_FILE_PATH` env var is set by Claude Code at hook invocation;
-  verify the variable name matches your Claude Code version if hooks don't fire
+- Hook scripts are bash — Windows users will need WSL or adaptation.
+- The edit gate and the post-write checks cover the `Write` and `Edit` tools.
+  A file changed through `Bash` (`sed -i`, a code generator) bypasses them;
+  the lefthook pre-commit and CI are the backstop.
+- `pre_bash.sh` matches command text with patterns. It catches slips, not a
+  determined command: it is not a sandbox.

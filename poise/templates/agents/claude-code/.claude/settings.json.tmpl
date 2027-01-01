@@ -2,11 +2,11 @@
   "hooks": {
     "PostToolUse": [
       {
-        "matcher": "Write|Edit|MultiEdit",
+        "matcher": "Write|Edit",
         "hooks": [
           {
             "type": "command",
-            "command": "bash .claude/hooks/post_write.sh \"$CLAUDE_TOOL_INPUT_FILE_PATH\""
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/post_write.sh\""
           }
         ]
       },
@@ -15,7 +15,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash .claude/hooks/exit_plan_mode.sh"
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/exit_plan_mode.sh\""
           }
         ]
       }
@@ -26,16 +26,16 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash .claude/hooks/pre_bash.sh"
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/pre_bash.sh\""
           }
         ]
       },
       {
-        "matcher": "Write|Edit|MultiEdit",
+        "matcher": "Write|Edit",
         "hooks": [
           {
             "type": "command",
-            "command": "bash .claude/hooks/pre_write_plan_gate.sh"
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/pre_write_plan_gate.sh\""
           }
         ]
       }
@@ -45,7 +45,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash .claude/hooks/session_start.sh"
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/session_start.sh\""
           }
         ]
       }
@@ -55,7 +55,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash .claude/hooks/user_prompt_submit.sh"
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/user_prompt_submit.sh\""
           }
         ]
       }
@@ -65,11 +65,11 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash .claude/hooks/stop_check_plans.sh"
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/stop_check_plans.sh\""
           },
           {
             "type": "command",
-            "command": "bash .claude/hooks/stop_nudge.sh"
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/stop_nudge.sh\""
           }
         ]
       }

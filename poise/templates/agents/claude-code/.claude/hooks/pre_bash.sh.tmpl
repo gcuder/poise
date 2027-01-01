@@ -2,54 +2,70 @@
 # .claude/hooks/pre_bash.sh — {{REPO_NAME}}
 #
 # PreToolUse hook: runs before every Bash tool call.
-# Exit 2 = unconditional block. Claude cannot override exit 2.
-# Exit 0 = allow.
+# Claude Code sends the call as JSON on stdin; the command is
+# `tool_input.command`. Exit 2 blocks the call and feeds stderr to the model.
+#
+# This is a seat belt against slips, not a sandbox: patterns are heuristics and
+# a determined command can get around them. Keep them narrow — a guard that
+# blocks ordinary work gets switched off.
 
-set -euo pipefail
+set -uo pipefail
 
-COMMAND="${CLAUDE_TOOL_INPUT_COMMAND:-}"
+command -v python3 >/dev/null 2>&1 || exit 0
 
-# ── Block universally dangerous patterns ──────────────────────────────────────
+INPUT=$(cat)
+COMMAND=$(printf '%s' "$INPUT" | python3 -c '
+import json, sys
+try:
+    print((json.load(sys.stdin).get("tool_input") or {}).get("command") or "")
+except Exception:
+    pass
+' 2>/dev/null) || COMMAND=""
+[ -n "$COMMAND" ] || exit 0
+
+block() {
+  echo "BLOCKED: $1" >&2
+  echo "REMEDIATION: $2" >&2
+  exit 2
+}
+
+# ── Destructive commands ──────────────────────────────────────────────────────
+# `rm -rf` is blocked only when the target is /, ~, $HOME, ., .. or a bare *.
+# `rm -rf build/` and `rm -rf /tmp/scratch` are ordinary work and pass.
 DANGEROUS=(
-  "rm -rf /"
-  "rm -rf \*"
-  "DROP TABLE"
-  "DROP DATABASE"
+  'rm[[:space:]]+(-[a-zA-Z]+[[:space:]]+)*-[a-zA-Z]*([rR][a-zA-Z]*f|f[a-zA-Z]*[rR])[a-zA-Z]*[[:space:]]+(--[[:space:]]+)?["'"'"']?(/|~|\$HOME|\.\.?|\*)/?\*?["'"'"']?([[:space:];&|]|$)'
+  'DROP[[:space:]]+(TABLE|DATABASE)'
   {{DEPLOY_TARGET_DANGEROUS_PATTERNS}}
-  # Cloud Run:  "gcloud run.*delete"
-  # AWS Lambda: "aws lambda delete-function"
-  # k8s:        "kubectl delete namespace"
-  # Vercel:     "vercel remove --yes"
+  # Cloud Run:  'gcloud[[:space:]]+run.*delete'
+  # AWS Lambda: 'aws[[:space:]]+lambda[[:space:]]+delete-function'
+  # k8s:        'kubectl[[:space:]]+delete[[:space:]]+namespace'
+  # Vercel:     'vercel[[:space:]]+remove.*--yes'
 )
 
 for pattern in "${DANGEROUS[@]}"; do
-  if echo "$COMMAND" | grep -qiE "$pattern"; then
-    echo "BLOCKED: Dangerous pattern detected: '$pattern'"
-    echo "Command: $COMMAND"
-    echo "If intentional, run this manually in your terminal."
-    exit 2
+  if printf '%s' "$COMMAND" | grep -qiE -- "$pattern"; then
+    block "dangerous command pattern." \
+      "use the safe workflow in docs/workflows.md; if this is intentional, ask the user to run it in their own terminal."
   fi
 done
 
-# ── Block secret exposure ─────────────────────────────────────────────────────
+# ── Secret exposure ───────────────────────────────────────────────────────────
+# The command is not echoed back: it may already contain a literal secret.
 SECRET_PATTERNS=(
-  "echo.*password"
-  "cat.*\.env"
-  "printenv.*KEY"
-  "printenv.*SECRET"
-  "printenv.*TOKEN"
+  '(cat|less|more|head|tail|bat)[[:space:]]+([^|;&]*[[:space:]/])?\.env(\.(local|production|prod|staging|development|dev))?([[:space:];&|]|$)'
+  'printenv[[:space:]]+[A-Z0-9_]*(KEY|SECRET|TOKEN|PASSWORD)'
+  'echo[[:space:]]+[^|;&]*\$\{?[A-Z0-9_]*(KEY|SECRET|TOKEN|PASSWORD)'
   {{PROJECT_SECRET_ENV_VARS}}
-  # Add project-specific secret var names here, e.g.:
-  # "ANTHROPIC_API_KEY"
-  # "DATABASE_URL"
+  # Add project-specific secret variable names here, e.g.:
+  # 'ANTHROPIC_API_KEY'
+  # 'DATABASE_URL'
 )
 
+# Case-sensitive: `echo $OPENAI_API_KEY` is blocked, `echo "$token"` in a loop is not.
 for pattern in "${SECRET_PATTERNS[@]}"; do
-  if echo "$COMMAND" | grep -qiE "$pattern"; then
-    echo "BLOCKED: Potential secret exposure."
-    echo "Command: $COMMAND"
-    echo "See docs/conventions.md#secrets."
-    exit 2
+  if printf '%s' "$COMMAND" | grep -qE -- "$pattern"; then
+    block "this command would print a credential." \
+      "read the value through the app's settings layer instead; see docs/conventions.md#secrets."
   fi
 done
 
@@ -57,16 +73,13 @@ done
 # Add project-specific blocks here. Examples:
 #
 # Production DB guard (Cloud SQL / Postgres):
-# if echo "$COMMAND" | grep -qiE "psql.*production|alembic.*downgrade"; then
-#   echo "BLOCKED: Direct production DB operation."
-#   echo "Use make migrate — see docs/workflows.md."
-#   exit 2
+# if printf '%s' "$COMMAND" | grep -qiE 'psql.*production|alembic.*downgrade'; then
+#   block "direct production database operation." "use make migrate; see docs/workflows.md."
 # fi
 #
 # Prevent wiping GCS buckets:
-# if echo "$COMMAND" | grep -qiE "gsutil rm -r gs://"; then
-#   echo "BLOCKED: Mass GCS delete."
-#   exit 2
+# if printf '%s' "$COMMAND" | grep -qiE 'gsutil[[:space:]]+rm[[:space:]]+-r[[:space:]]+gs://'; then
+#   block "mass bucket delete." "delete specific objects, or ask the user to run it."
 # fi
 
 exit 0

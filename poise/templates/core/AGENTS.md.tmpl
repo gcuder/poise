@@ -32,7 +32,7 @@ plan gate (`scripts/require_plan.py`, on by default) enforces it.
 
 ## Layer model (enforced mechanically)
 
-Dependencies must flow strictly forward. No skipping, no reversals.
+Each layer may import from the layers to its left, never from one to its right.
 
 ```
 {{LAYER_MODEL_ARROW_DIAGRAM}}

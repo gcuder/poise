@@ -2,10 +2,13 @@
 """
 Capture an approved plan as an OKF exec plan for {{REPO_NAME}}.
 
-Called by Claude Code's PostToolUse hook on ExitPlanMode. ExitPlanMode's
-tool_input does not carry the plan content — the agent writes the plan to
-~/.claude/plans/<session-slug>.md during plan mode, and this script copies the
-newest one into docs/exec-plans/active/<slug>.md with OKF frontmatter.
+Called by Claude Code's PostToolUse hook on ExitPlanMode. The hook's stdin JSON
+carries the approved plan (`tool_response.plan` / `tool_input.plan`, or a path
+in `tool_response.filePath` / `tool_input.planFilePath`), and this script saves
+it to docs/exec-plans/active/<slug>.md with OKF frontmatter. Reading the plan
+from the hook input keeps a plan from another project's session out of this
+repo. Only when the input carries no plan does it fall back to the newest file
+in ~/.claude/plans/.
 
 The slug comes from the plan's title so a refined plan overwrites the same
 active file. Approval in plan mode is a human confirmation, so the plan is
@@ -14,11 +17,13 @@ It then names any required section (see _plans.REQUIRED_SECTIONS) that is
 missing and any open question left unresolved — advisory only. Exits 0 always.
 
 Usage:
-    python scripts/capture_plan.py                     # newest ~/.claude/plans/*.md
+    python scripts/capture_plan.py                     # hook stdin, else newest ~/.claude/plans/*.md
     python scripts/capture_plan.py --source plan.md --by codex/plan-mode
+    python scripts/capture_plan.py --hook-json         # print as PostToolUse additionalContext
 """
 from __future__ import annotations
 
+import json
 import re
 import sys
 import time
@@ -54,14 +59,67 @@ def slugify(title: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:60].rstrip("-")
 
 
-def main() -> int:
-    source = Path(_arg("--source")) if _arg("--source") else newest_plan()
+def hook_plan() -> tuple[str | None, Path | None]:
+    """(plan text, plan path) from the hook's stdin JSON; (None, None) if absent."""
+    try:
+        raw = "" if sys.stdin.isatty() else sys.stdin.read()
+        payload = json.loads(raw) if raw.strip() else {}
+    except (OSError, ValueError):
+        return None, None
+    if not isinstance(payload, dict):
+        return None, None
+    parts = [payload.get(key) for key in ("tool_response", "tool_input")]
+    parts = [part for part in parts if isinstance(part, dict)]
+    for part in parts:
+        text = part.get("plan")
+        if isinstance(text, str) and text.strip():
+            return text, None
+    for part in parts:
+        for key in ("filePath", "planFilePath"):
+            value = part.get(key)
+            if isinstance(value, str) and Path(value).is_file():
+                return None, Path(value)
+    return None, None
+
+
+def plan_text() -> str | None:
+    """The approved plan: --source, then the hook input, then the newest plan file."""
+    text, source = None, None
+    if _arg("--source"):
+        source = Path(_arg("--source"))
+    else:
+        text, source = hook_plan()
+        if text is None and source is None:
+            source = newest_plan()
+    if text is not None:
+        return text
     if not source or not source.is_file():
+        return None
+    try:
+        return source.read_text(errors="ignore")
+    except OSError:
+        return None
+
+
+def emit(messages: list[str]) -> None:
+    """Print for a terminal, or as PostToolUse additionalContext for the model."""
+    if not messages:
+        return
+    if "--hook-json" in sys.argv:
+        print(json.dumps({"hookSpecificOutput": {
+            "hookEventName": "PostToolUse", "additionalContext": "\n".join(messages),
+        }}))
+    else:
+        print("\n".join(messages))
+
+
+def main() -> int:
+    text = plan_text()
+    if text is None:
         return 0
     try:
-        text = source.read_text(errors="ignore")
         meta, body = _okf.split(text)
-    except (OSError, ValueError):
+    except ValueError:
         return 0
     meta = meta or {}
 
@@ -87,25 +145,26 @@ def main() -> int:
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(_okf.join(out, body))
     except OSError as error:
-        print(f"[poise] could not write active plan: {error}")
+        emit([f"[poise] could not write active plan: {error}"])
         return 0
     try:
         import check_okf
         check_okf.write_indexes(only_existing=True)
     except Exception:  # never fail the hook over an index refresh
         pass
-    print(f"[poise] active plan: docs/exec-plans/active/{slug}.md")
+    messages = [f"[poise] active plan: docs/exec-plans/active/{slug}.md"]
     missing = _plans.missing_sections(body)
     if missing:
-        print(f"[poise] plan is missing: {', '.join(missing)}. Fill them in from "
-              "docs/exec-plans/template.md before you start editing.")
+        messages.append(f"[poise] plan is missing: {', '.join(missing)}. Fill them in from "
+                        "docs/exec-plans/template.md before you start editing.")
     unresolved = _plans.open_questions(body)
     if unresolved:
-        print(f"[poise] {len(unresolved)} open question(s) unresolved — answer each "
-              "or mark it `assumed: …` before you start editing.")
+        messages.append(f"[poise] {len(unresolved)} open question(s) unresolved — answer each "
+                        "or mark it `assumed: …` before you start editing.")
     if not out.get("tags"):
-        print("[poise] add `tags: [...]` to its frontmatter — pick them from what the "
-              "plan touches and reuse tags already used in docs/.")
+        messages.append("[poise] add `tags: [...]` to its frontmatter — pick them from what the "
+                        "plan touches and reuse tags already used in docs/.")
+    emit(messages)
     return 0
 
 
