@@ -29,7 +29,7 @@ You need Python 3.10+ and one of the four agents.
 curl -fsSL https://raw.githubusercontent.com/gcuder/poise/main/install.sh | sh
 ```
 
-Then open **your project** in your agent and say:
+This installs poise for your agents, and the `poise` command for you. Then open **your project** in your agent and say:
 
 ```
 generate harness for this repo
@@ -50,10 +50,10 @@ generate harness for this repo
 | Claude Code plugin | `claude plugin marketplace add gcuder/poise`, then `claude plugin install poise@poise` |
 | [skills.sh](https://skills.sh/gcuder/poise) | `npx skills add gcuder/poise` |
 | From a clone | `make install`, later `make sync` after a `git pull` |
-| Update | Run the install line again |
+| Update | Run the install line again. Then run `poise upgrade` in your projects |
 | Remove | Download `install.sh` and run `sh install.sh --uninstall`, or `make uninstall` from a clone |
 
-The installer copies one folder, `poise/`, into `~/.claude/skills/` (Claude Code and OpenCode), `~/.codex/skills/` and `~/.pi/agent/skills/`. Restart Codex afterwards; in Pi run `/reload`.
+The installer copies one folder, `poise/`, into `~/.claude/skills/` (Claude Code and OpenCode), `~/.codex/skills/` and `~/.pi/agent/skills/`, and the `poise` command into `~/.local/bin/`. If that folder is not on your `PATH`, it adds one line to your shell's profile. The plugin and skills.sh install the skill only: run the install line to get the command too. Restart Codex afterwards; in Pi run `/reload`.
 
 </details>
 
@@ -104,14 +104,13 @@ Everything poise enforces is data in `poise.json`. To change a rule, edit it. No
 | `make plan name=add-search` | Starts a plan from the template |
 | `make review` | Opens a plan for approval, if [plan review](#questions) is on |
 | `make gc` | Reports finished plans, stale docs and broken links |
-| Say `upgrade harness` | Updates the harness to a newer poise. Your rules and docs are kept. With the [command](dashboard/) installed, `poise upgrade` does it too, and `poise doctor` lists what is missing |
+| Say `upgrade harness` | Updates the harness to a newer poise. Your rules and docs are kept. `poise upgrade` in your terminal does it too, and `poise doctor` lists what is missing |
 
 ### See it all in your browser
 
-The [dashboard](dashboard/) shows your docs, plans, findings and rules, for all your projects and their worktrees. Review a plan there, or change `poise.json` in a form that shows the exact change before saving. Install its command once with [uv](https://docs.astral.sh/uv/), then type `poise` in any folder:
+The [dashboard](dashboard/) shows your docs, plans, findings and rules, for all your projects and their worktrees. Review a plan there, or change `poise.json` in a form that shows the exact change before saving. Type this in any folder:
 
 ```bash
-uv tool install "git+https://github.com/gcuder/poise#subdirectory=dashboard"
 poise
 ```
 

@@ -9,12 +9,10 @@ See your [poise](../README.md) repositories in your browser: what their docs say
 
 ## The `poise` command
 
-You need Python 3.10+. There is nothing else to install or build.
-
-Install the `poise` command with [uv](https://docs.astral.sh/uv/):
+It comes with poise. You need Python 3.10+ and nothing else:
 
 ```bash
-uv tool install "git+https://github.com/gcuder/poise#subdirectory=dashboard"
+curl -fsSL https://raw.githubusercontent.com/gcuder/poise/main/install.sh | sh
 ```
 
 Then, from any folder:
@@ -34,7 +32,7 @@ Two more commands look after the harness of the repository you are in, or of the
 
 They use the newest poise skill installed for your agents, so run poise's install line again to get a newer one. A harness from poise 1 is upgraded by your agent: say "upgrade harness".
 
-`uv tool upgrade poise-dashboard` updates it, and `uv tool uninstall poise-dashboard` removes it. With pipx it is `pipx install` and the same address. From a clone, `uv tool install ./dashboard` installs your copy, and `make dashboard` runs it without installing.
+Run the install line again to update. From a clone, `make sync` installs your copy, and `make dashboard` runs it without installing.
 
 Inside a repository with a harness, or with its path, the dashboard opens that repository and remembers it. Anywhere else it opens the list of your projects.
 

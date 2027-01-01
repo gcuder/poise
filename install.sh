@@ -3,16 +3,20 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/gcuder/poise/main/install.sh | sh
 #
-# Copies the poise skill into each agent's skills directory:
+# Installs the `poise` command (~/.local/bin/poise, its files in ~/.local/share/poise)
+# and copies the poise skill into each agent's skills directory:
 #   ~/.claude/skills/poise                  Claude Code and OpenCode
 #   $CODEX_HOME/skills/poise                Codex   (default ~/.codex)
 #   $PI_CODING_AGENT_DIR/skills/poise       Pi      (default ~/.pi/agent)
 #
-# Run it again to update. Only those three `poise` directories are replaced.
+# Run it again to update. Nothing but those `poise` files is replaced. If ~/.local/bin
+# is not on your PATH, one line in your shell's profile adds it.
 #
 #   POISE_REF=2.0.0 sh install.sh          install a tag or branch (default main)
 #   POISE_SRC=/path/to/checkout sh install.sh   install from a local checkout
-#   sh install.sh --uninstall               remove the three directories
+#   POISE_NO_PROFILE=1 sh install.sh        leave the shell's profile alone
+#   sh install.sh --command                 only the command, without the skill
+#   sh install.sh --uninstall               remove the command and the three directories
 
 set -eu
 
@@ -21,11 +25,18 @@ REF="${POISE_REF:-main}"
 CLAUDE_DEST="$HOME/.claude/skills/poise"
 CODEX_DEST="${CODEX_HOME:-$HOME/.codex}/skills/poise"
 PI_DEST="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/skills/poise"
+BIN="$HOME/.local/bin"
+SHARE="$HOME/.local/share/poise"
+
+# The command of this name is ours, and not another program's.
+ours() { grep -q poise_dashboard "$BIN/poise" 2>/dev/null; }
 
 if [ "${1:-}" = "--uninstall" ]; then
   for dest in "$CLAUDE_DEST" "$CODEX_DEST" "$PI_DEST"; do
     [ -d "$dest" ] && rm -r "$dest" && echo "removed $dest"
   done
+  ours && rm "$BIN/poise" && echo "removed $BIN/poise"
+  [ -d "$SHARE" ] && rm -r "$SHARE" && echo "removed $SHARE"
   exit 0
 fi
 
@@ -49,6 +60,69 @@ if [ ! -f "$SRC/SKILL.md" ]; then
   exit 1
 fi
 
+on_path() { case ":$PATH:" in *":$BIN:"*) return 0 ;; *) return 1 ;; esac; }
+
+# Puts ~/.local/bin on the PATH of new terminals. Sets PROFILE to the file it is in.
+add_to_path() {
+  PROFILE=""
+  [ -z "${POISE_NO_PROFILE:-}" ] || return 0
+  case "${SHELL:-}" in
+    */zsh) PROFILE="${ZDOTDIR:-$HOME}/.zshrc" ;;
+    */bash) PROFILE="$HOME/.bashrc"; [ "$(uname)" = Darwin ] && PROFILE="$HOME/.bash_profile" ;;
+    *) return 0 ;;
+  esac
+  grep -q '# added by poise$' "$PROFILE" 2>/dev/null && return 0
+  printf '\nexport PATH="$HOME/.local/bin:$PATH" # added by poise\n' >> "$PROFILE" || PROFILE=""
+}
+
+# An older poise has no command to install. Sets HINT to what to say about it.
+HINT=""
+install_command() {
+  from="$(dirname "$SRC")/dashboard/poise_dashboard"
+  [ -d "$from" ] || return 0
+  if [ -e "$BIN/poise" ] && ! ours; then
+    HINT="$BIN/poise belongs to another program, so the poise command was not installed."
+    return 0
+  fi
+  mkdir -p "$BIN" "$(dirname "$SHARE")"
+  new="$SHARE.new.$$"
+  mkdir "$new"
+  cp -R "$from" "$new/poise_dashboard"
+  # Started by its file, so that nothing in the current folder is imported.
+  printf 'import sys\n\nfrom poise_dashboard.__main__ import main\n\nsys.exit(main())\n' > "$new/run.py"
+  cat > "$BIN/poise.new.$$" <<'LAUNCHER'
+#!/bin/sh
+# Starts poise_dashboard with the first Python that is new enough. Written by poise's install.sh.
+for python in python3 python3.14 python3.13 python3.12 python3.11 python3.10; do
+  if "$python" -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2>/dev/null; then
+    exec "$python" "$HOME/.local/share/poise/run.py" "$@"
+  fi
+done
+echo "poise: Python 3.10 or newer is needed. Get it from https://www.python.org/downloads/" >&2
+exit 1
+LAUNCHER
+  chmod +x "$BIN/poise.new.$$"
+  if [ -d "$SHARE" ]; then rm -r "$SHARE"; fi
+  mv "$new" "$SHARE"
+  mv -f "$BIN/poise.new.$$" "$BIN/poise"
+  echo "installed $BIN/poise"
+  HINT="Type poise in any folder to open the dashboard."
+  if ! on_path; then
+    add_to_path
+    if [ -n "$PROFILE" ]; then
+      HINT="Open a new terminal, then type poise in any folder to open the dashboard. ($BIN was added to your PATH in $PROFILE.)"
+    else
+      HINT="$BIN is not on your PATH. Add it, then type poise in any folder to open the dashboard."
+    fi
+  fi
+}
+
+if [ "${1:-}" = "--command" ]; then
+  install_command
+  echo "$HINT"
+  exit 0
+fi
+
 for dest in "$CLAUDE_DEST" "$CODEX_DEST" "$PI_DEST"; do
   mkdir -p "$(dirname "$dest")"
   # Copy beside the old install, then swap, so a failed copy leaves it intact.
@@ -58,9 +132,11 @@ for dest in "$CLAUDE_DEST" "$CODEX_DEST" "$PI_DEST"; do
   mv "$new" "$dest"
   echo "installed $dest"
 done
+install_command
 
 VERSION="$(sed -n 's/^version: *"\{0,1\}\([0-9][^"]*\)"\{0,1\} *$/\1/p' "$SRC/SKILL.md" | head -n 1)"
 echo ""
 echo "poise ${VERSION:-} is installed for Claude Code, OpenCode, Codex and Pi."
 echo "Restart Codex, run /reload in Pi, then say \"generate harness\" in a repository."
+[ -z "$HINT" ] || echo "$HINT"
 command -v python3 >/dev/null 2>&1 || echo "Note: the harness needs Python 3.10+ on PATH."
