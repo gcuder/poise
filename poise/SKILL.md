@@ -1,6 +1,6 @@
 ---
 name: poise
-version: "2.1.0"
+version: "2.2.0"
 description: >
   Keep coding agents on your project's rules. Poise reads your repository,
   writes its rules into AGENTS.md, and sets up hooks that check every edit,
