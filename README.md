@@ -100,14 +100,15 @@ Everything poise enforces is data in `poise.json`. To change a rule, edit it. No
 | `make plan name=add-search` | Starts a plan from the template |
 | `make review` | Opens a plan for approval, if [plan review](#questions) is on |
 | `make gc` | Reports finished plans, stale docs and broken links |
-| Say `upgrade harness` | Updates the harness to a newer poise. Your rules and docs are kept |
+| Say `upgrade harness` | Updates the harness to a newer poise. Your rules and docs are kept. With the [command](dashboard/) installed, `poise upgrade` does it too, and `poise doctor` lists what is missing |
 
 ### See it all in your browser
 
-The [dashboard](dashboard/) shows your docs, plans, findings and rules on one page. Review a plan there, or change `poise.json` in a form that shows the exact change before saving. Inside your project:
+The [dashboard](dashboard/) shows your docs, plans, findings and rules, for all your projects and their worktrees. Review a plan there, or change `poise.json` in a form that shows the exact change before saving. Install its command once with [uv](https://docs.astral.sh/uv/), then type `poise` in any folder:
 
 ```bash
-uvx --from "git+https://github.com/gcuder/poise#subdirectory=dashboard" poise-dashboard
+uv tool install "git+https://github.com/gcuder/poise#subdirectory=dashboard"
+poise
 ```
 
 <details>

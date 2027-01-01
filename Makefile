@@ -33,7 +33,7 @@ help:
 	@echo "  make install-check   report status of each install dir"
 	@echo "  make uninstall       remove all three install dirs (prompts unless FORCE=1)"
 	@echo "  make dashboard repo=/path/to/project"
-	@echo "                       see a project that has a harness in your browser"
+	@echo "                       see your projects in your browser (repo= opens one)"
 	@echo "  make test            run generator, adapter, installer and dashboard tests (npm ci first)"
 	@echo ""
 	@echo "Codex must be restarted after install or sync to reload skill metadata."
@@ -123,8 +123,8 @@ _copy:
 	@cp -R "$(SKILL_SRC)" "$(CODEX_DEST)"
 	@cp -R "$(SKILL_SRC)" "$(PI_DEST)"
 
-# The project to show. Without one, the command explains what it looked for.
-repo ?= .
+# The project to open. Without one, the dashboard shows all projects it knows.
+repo ?=
 
 dashboard:
 	@PYTHONPATH="$(CURDIR)/dashboard" python3 -m poise_dashboard "$(repo)"
