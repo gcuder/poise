@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 292" width="960" height="292" role="img" aria-label="poise: keeps your coding agent on track" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif">
+<title>poise: keeps your coding agent on track</title>
+<path d="M14 144C30 50 62 82 70 172S104 264 128 200S140 94 176 116S196 218 224 212S262 134 290 168S320 184 336 178" fill="none" stroke="#D1453B" stroke-width="4" stroke-linecap="round"/>
+<path d="M364 178H924" stroke="#2458D3" stroke-width="4" stroke-linecap="round"/>
+<circle cx="934" cy="178" r="7" fill="#2458D3"/>
+<circle cx="350" cy="178" r="14" fill="none" stroke="#B7791F" stroke-width="5"/>
+<g transform="translate(418 89.0) scale(1.0)"><g fill="none" stroke="#1F2328" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"><circle cx="40" cy="40" r="33"/><path d="M7 7V128"/><circle cx="138" cy="40" r="33"/><path d="M203 9V73"/><path d="M265.5 14A16.5 16.5 0 1 0 252 40A16.5 16.5 0 1 1 238.5 66"/><path d="M366.5 40A33 33 0 1 0 358.8 61.2M300.5 40H366.5"/></g><circle cx="203" cy="-22" r="10.5" fill="#B7791F"/></g>
+<text x="14" y="270" font-size="15" font-weight="500" fill="#D1453B" text-anchor="start"><tspan x="14" dy="0">A coding agent on its own</tspan></text>
+<text x="468" y="240" font-size="25" font-weight="600" fill="#1F2328" text-anchor="start"><tspan x="468" dy="0">Keeps your coding agent on track.</tspan></text>
+<text x="468" y="270" font-size="15" font-weight="400" fill="#59636E" text-anchor="start"><tspan x="468" dy="0">Rules it reads, checks it cannot skip, a plan before big changes.</tspan></text>
+</svg>
