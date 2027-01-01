@@ -454,8 +454,10 @@ def hook() -> int:
     reason = f"POISE PLAN REVIEW: {result['status']}. {result['next']}" + (f"\nFeedback:{notes}" if notes else "")
     decision: dict = {"hookEventName": "PreToolUse", "permissionDecisionReason": reason, "permissionDecision": "deny"}
     if result["status"] == "approved":
-        # The agent planned in its own file; tell it which one counts from here on.
-        decision.update(permissionDecision="allow", updatedInput=given, additionalContext=reason)
+        # The agent planned in its own file, and may think that the one in the repo is out of date.
+        kept = (f"\n{result['plan']} already holds the approved text, saved for you. Do not copy your plan into it or "
+                "correct it: any change except ticking steps and adding to the Decision log needs a new approval.")
+        decision.update(permissionDecision="allow", updatedInput=given, additionalContext=reason + kept)
     print(json.dumps({"hookSpecificOutput": decision}))
     return 0
 
