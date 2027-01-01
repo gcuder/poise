@@ -177,6 +177,34 @@ edit, as argv with `{file}` for the path, e.g.
 Prefer commands the repo already uses. Leave `checks` empty only if the repo
 has none, and say so in the handoff.
 
+**slop-guard.** [slop-guard](https://github.com/gcuder/slop-guard) is a separate
+rule pack for Python, TypeScript and JavaScript: untyped inputs, unchecked
+casts, swallowed exceptions, code smells. Its own skill copies it into a
+repository. poise does not contain or install it, it enforces it: `detect`
+finds a copy at `tools/slop_guard/` (Python) or `tools/oxlint/slop-guard/` (an
+Oxlint plugin), adds the command that runs it to `checks` and its directory to
+`vendored`. Its rules then run on every edited file and on the staged files at
+commit, like the formatter and linter.
+
+- *Found.* Run it once over the source, as `checks` will
+  (`python3 -m tools.slop_guard <source dir>`, `npx oxlint <source dir>`), and
+  put the number of findings in the summary. The check reports every finding
+  in an edited file, old ones included, so a repository with many findings
+  turns each small edit into a cleanup. With findings, the user chooses: clean
+  up first, as a plan of its own; narrow the pack (`select` under
+  `[tool.slop-guard]` in `pyproject.toml`, fewer rules in the Oxlint config);
+  or take the entry out of `checks` for now. Do not narrow it yourself to get
+  a clean run. The Python pack needs Python 3.12+.
+- *Not found*, in a Python, TypeScript or JavaScript repo. Say once in the
+  summary that it can be added: `npx skills add gcuder/slop-guard`, then "set
+  up slop-guard". Do not install it while generating the harness. Once it is
+  there, `poise.py doctor` names the two `poise.json` entries to add, and the
+  pack needs no commit hook of its own: the `checks` job in `lefthook.yml`
+  covers it.
+
+`vendored` takes any directory of code copied in from elsewhere, not only
+this pack. No check runs on its files and the plan gate does not count them.
+
 ### 1.8 Style invariants
 
 Prompt the user for the four "golden principles" the OpenAI harness
@@ -270,6 +298,8 @@ Existing commands:
   lint:   {{LINT_CMD}}
   deploy: {{DEPLOY_CMD}}
 
+slop-guard: {{in <dir>, <N> findings today | not installed (optional: npx skills add gcuder/slop-guard)}}
+
 Does this look right? Any corrections before I generate?
 ```
 
@@ -314,6 +344,7 @@ Write the confirmed discovery into `<repo>/poise.json` (start from
     {"extensions": [".py"], "command": "ruff", "args": ["format", "{file}"]},
     {"extensions": [".py"], "command": "ruff", "args": ["check", "{file}"]}
   ],
+  "vendored": [],
   "guard": {"dangerous": [], "secrets": []},
   "plan_gate": {"threshold": 2, "stale_days": 30, "commit": "agent", "review": false},
   "docs": {"frontmatter": true}
@@ -585,7 +616,8 @@ changes nothing the second time.
    these lived inside `.claude/hooks/post_write.sh`, `pre_bash.sh`, the Pi
    extension and the OpenCode plugin: read the old files, copy the format and
    lint commands into `checks` and any project guard patterns into `guard`,
-   then confirm with the user.
+   then confirm with the user. `doctor` reports a vendored slop-guard pack
+   that `checks` does not run or `vendored` does not list (see §1.7).
 3. **Upgrade.** `python3 <skill>/scripts/poise.py upgrade --repo <repo>`. It
    rewrites the managed files, merges the agent settings, removes files poise
    no longer ships, and leaves `AGENTS.md`, `docs/`, `Makefile` and

@@ -139,11 +139,40 @@ def _command_known(repo: Path, line: str) -> bool:
     return _tool_known(repo, command, args)
 
 
+# ── Rule packs ───────────────────────────────────────────────────────────────
+
+# slop-guard (https://github.com/gcuder/slop-guard) copies its lint rules into a
+# repository with a skill of its own. poise installs nothing: it finds the copy,
+# runs it as a check after every edit and at commit, and keeps the copied files
+# out of its own checks. Each entry: where the pack sits, the text that marks a
+# `checks` entry as running it, the entry to propose, and for a linter plugin
+# the config files that have to load it.
+SLOP_GUARD = [
+    {"path": "tools/slop_guard", "entry": "__main__.py", "marker": "slop_guard",
+     "check": {"extensions": [".py"], "command": "python3", "args": ["-m", "tools.slop_guard", "{file}"]}},
+    {"path": "tools/oxlint/slop-guard", "entry": "index.ts", "marker": "oxlint", "loaded_by": [".oxlintrc.json", "oxlint.config.ts"],
+     "check": {"extensions": [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"],
+               "command": "npx", "args": ["oxlint", "{file}"]}},
+]
+
+
+def slop_guard(repo: Path) -> list[dict]:
+    """The slop-guard packs vendored in this repository."""
+    return [pack for pack in SLOP_GUARD if (repo / pack["path"] / pack["entry"]).is_file()]
+
+
+def _runs(checks: list, pack: dict) -> bool:
+    lines = [" ".join(map(str, [check.get("command"), *(check.get("args") or [])])) for check in checks if isinstance(check, dict)]
+    return any(pack["marker"] in line for line in lines)
+
+
 def detect(repo: Path) -> dict:
     language = detect_language(repo)
     lang = LANGUAGES.get(language, {})
     checks = [{"extensions": lang["extensions"], "command": command, "args": args}
               for command, args in lang.get("checks", []) if _tool_known(repo, command, args)]
+    packs = slop_guard(repo)
+    checks += [json.loads(json.dumps(pack["check"])) for pack in packs]
     agents = [agent for agent in AGENTS if (repo / AGENT_DIRS[agent]).is_dir()]
     commands = {"run": "", "test": "", "lint": "", "typecheck": "", "format": "", "deploy": ""}
     for name, line in lang.get("commands", {}).items():
@@ -170,6 +199,7 @@ def detect(repo: Path) -> dict:
         },
         "commands": commands,
         "checks": checks,
+        "vendored": [pack["path"] for pack in packs],
         "guard": {"dangerous": [], "secrets": []},
         "plan_gate": {"threshold": 2, "stale_days": 30, "commit": "agent", "review": False},
         "docs": {"frontmatter": True},
@@ -186,8 +216,8 @@ def source_dirs(repo: Path) -> list[str]:
             continue
         for child in children:
             if any(f.suffix in {".py", ".ts", ".tsx", ".js", ".go", ".rs"} for f in child.glob("*") if f.is_file()):
-                found.add(str(child.relative_to(repo)))
-    return sorted(found)
+                found.add(child.relative_to(repo).as_posix())
+    return sorted(found - {pack["path"] for pack in slop_guard(repo)})
 
 
 # ── Adopting a harness generated before poise.json existed ───────────────────
@@ -659,7 +689,15 @@ def problems(config: dict) -> list[str]:
         if not (isinstance(check, dict) and check.get("command") and isinstance(check.get("args"), list)
                 and isinstance(check.get("extensions"), list)):
             found.append(f"checks: each entry needs extensions, command and args ({check})")
+    vendored = config.get("vendored", [])
+    if not isinstance(vendored, list) or not all(_inside_repo(entry) for entry in vendored):
+        found.append("vendored: must be a list of directories inside the repo, such as tools/slop_guard")
     return found
+
+
+def _inside_repo(entry: object) -> bool:
+    return (isinstance(entry, str) and bool(entry.strip("./")) and not Path(entry).is_absolute()
+            and ".." not in Path(entry).parts)
 
 
 def unfilled(repo: Path) -> dict[str, list[str]]:
@@ -717,6 +755,9 @@ def cmd_detect(args: argparse.Namespace) -> int:
         print("Source directories (candidates for `layers`, most basic first): " + ", ".join(dirs), file=sys.stderr)
     if not config["checks"]:
         print("No formatter or linter found for `checks`; add them to poise.json if the repo has any.", file=sys.stderr)
+    for pack in slop_guard(repo):
+        print(f"slop-guard found in {pack['path']}: `checks` runs it on every edited file, and `vendored` keeps "
+              "its own files out of the checks and the plan gate.", file=sys.stderr)
     return 0
 
 
@@ -757,6 +798,33 @@ def cmd_upgrade(args: argparse.Namespace) -> int:
     return 0
 
 
+def slop_guard_issues(repo: Path) -> list[str]:
+    """A vendored slop-guard pack that poise.json does not run, or still treats as this project's source.
+
+    Reads the file itself: load() fills a missing key from detect(), the generated scripts do not.
+    """
+    try:
+        given = json.loads((repo / "poise.json").read_text())
+    except (OSError, ValueError):
+        return []
+    checks, vendored = given.get("checks"), given.get("vendored")
+    checks, vendored = checks if isinstance(checks, list) else [], vendored if isinstance(vendored, list) else []
+    listed = [Path(entry).as_posix() for entry in vendored if isinstance(entry, str)]
+    issues = []
+    for pack in slop_guard(repo):
+        if not _runs(checks, pack):
+            issues.append(f"slop-guard is vendored in {pack['path']} but nothing in `checks` runs it: add "
+                          f"{json.dumps(pack['check'])} to poise.json")
+        configs = [repo / name for name in pack.get("loaded_by", [])]
+        if configs and not any("slop-guard" in c.read_text(errors="ignore") for c in configs if c.is_file()):
+            issues.append(f"slop-guard is vendored in {pack['path']} but no Oxlint config loads it, so its rules do not run: "
+                          f"add it under `jsPlugins` in {configs[0].name}")
+        if not any(pack["path"] == entry or pack["path"].startswith(entry + "/") for entry in listed):
+            issues.append(f"slop-guard is vendored in {pack['path']} but `vendored` does not list it, so its files are "
+                          f"checked and counted by the plan gate: add \"{pack['path']}\" to `vendored` in poise.json")
+    return issues
+
+
 def cmd_doctor(args: argparse.Namespace) -> int:
     repo = Path(args.repo).resolve()
     config = load(repo)
@@ -772,6 +840,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     for check in config["checks"]:
         if not shutil.which(check["command"]):
             issues.append(f"checks: `{check['command']}` is not installed")
+    issues += slop_guard_issues(repo)
     if not shutil.which("lefthook"):
         issues.append("lefthook is not installed, so the commit-time checks do not run (https://lefthook.dev)")
     elif (repo / ".git").exists() and not (repo / ".git/hooks/pre-commit").exists():
