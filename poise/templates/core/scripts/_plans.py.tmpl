@@ -120,6 +120,39 @@ def live_plans() -> list[Path]:
     return [p for p in iter_active_plans() if plan_state(p) == "live"]
 
 
+def finishing_plans() -> list[Path]:
+    """Finished plans whose last step is ticked by the work being committed now.
+
+    The commit that ticks the last box also carries the last of the code, so at
+    commit time such a plan still counts. One that HEAD already holds as
+    finished does not: it was left behind in active/.
+    """
+    found = []
+    for path in iter_active_plans():
+        if plan_state(path) != "finished":
+            continue
+        committed = _git("show", f"HEAD:./{_rel(path)}")
+        if not committed or any(UNCHECKED_RE.match(line) for line in committed.splitlines()):
+            found.append(path)
+    return found
+
+
+def review_enabled() -> bool:
+    """`plan_gate.review` in poise.json: a plan also needs approval in the browser."""
+    return _config.load()["plan_gate"].get("review") is True
+
+
+def review_note(path: Path) -> str:
+    """` Review: …` for a plan when browser review is on, else an empty string."""
+    if not review_enabled():
+        return ""
+    try:
+        import _review
+        return f" Review: {_review.describe(path)}."
+    except Exception:  # a brief or nudge must never fail over the review state
+        return " Review: state unknown."
+
+
 def idle_plans() -> list[str]:
     """One line per plan in active/ that does not count, with what to do about it."""
     out = []
@@ -222,6 +255,7 @@ def summarize_active(max_plans: int = 2) -> str | None:
         out.append(
             f"active plan {_rel(p)} — {info['unchecked']} step(s) remaining. "
             f"Work from it and check off `- [ ]` steps as you complete them."
+            f"{review_note(p)}"
         )
     return "\n".join(out)
 
@@ -235,7 +269,7 @@ def brief_active(max_plans: int = 2, max_steps: int = 6) -> str | None:
     for p in plans[:max_plans]:
         info = parse_plan(p)
         out.append(
-            f"- {info['title']} ({_rel(p)}) — {info['checked']}/{info['total']} done"
+            f"- {info['title']} ({_rel(p)}) — {info['checked']}/{info['total']} done{review_note(p)}"
         )
         for step in info["next_steps"][:max_steps]:
             out.append(f"    [ ] {step}")

@@ -28,6 +28,7 @@ const LIMIT = 12_000;
 const TIMEOUT_MS = 120_000;
 const BRIEF_TTL_MS = 30_000;
 const WRITE_TOOLS = ["write", "edit", "multiedit", "patch", "apply_patch"];
+const REVIEW_TOOL = "poise_review_plan"; // from the MCP server in opencode.json, when plan review is on
 
 type Result = { code: number; output: string };
 function bounded(text: string): string {
@@ -125,14 +126,15 @@ export const PoiseHarness: Plugin = async () => {
         if (result.code === 2 && result.output.startsWith("BLOCKED:")) throw new Error(result.output);
         return;
       }
-      if (!WRITE_TOOLS.includes(input.tool) || process.env.POISE_GATE === "0") return;
+      const review = input.tool === REVIEW_TOOL; // the gate only notes which plan this session submitted
+      if (!(review || WRITE_TOOLS.includes(input.tool)) || process.env.POISE_GATE === "0") return;
       // The gate reads the files from the tool input itself (`filePath`, or the
       // headers of a patch). It keeps a read/modify/write state file: one call
       // at a time.
       const result = await gate(() => script("require_plan.py", {
-        session_id: `opencode-${input.sessionID}`, cwd: ROOT, tool_input: output.args,
+        session_id: `opencode-${input.sessionID}`, cwd: ROOT, tool_name: input.tool, tool_input: output.args,
       }, ["--pretooluse"]));
-      if (result.code) throw new Error(gateMessage(result));
+      if (result.code && !review) throw new Error(gateMessage(result));
     },
 
     // The edit has happened. Findings are appended to the tool result, which is

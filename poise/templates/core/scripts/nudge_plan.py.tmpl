@@ -57,6 +57,21 @@ SHAPE = (
     "`done when:` sub-bullets."
 )
 
+
+
+def review_hint(planning: bool) -> str:
+    """What to do with the plan once written, when browser review is on."""
+    if not _plans.review_enabled():
+        return ""
+    try:
+        import _review
+    except ImportError:
+        return ""
+    then = ("When it is ready, present it with ExitPlanMode: the user reviews it in the browser. "
+            if planning else "Then call the `review_plan` tool with its path and wait: the user reviews it in the browser. ")
+    return " " + then + _review.VISUAL_HELP
+
+
 MULTI_FILE_HINT = 3
 LONG_PROMPT_CHARS = 600
 
@@ -105,7 +120,7 @@ def main() -> int:
 
     planning = payload.get("permission_mode") == "plan"
     if planning:
-        print("POISE: you are planning. " + SHAPE)
+        print("POISE: you are planning. " + SHAPE + review_hint(planning=True))
 
     # 1. Re-surface an active plan so the agent keeps following it (every turn).
     active = _plans.summarize_active()
@@ -124,8 +139,8 @@ def main() -> int:
             "an execution plan and save it to docs/exec-plans/active/<slug>.md "
             "(enter plan mode / use your plan tool, or run /plan). " + SHAPE + " "
             "Do not start editing until the plan exists; then work from it, "
-            "checking off `- [ ]` steps as you go. Disable this nudge with "
-            "POISE_NUDGE_PLAN=0."
+            "checking off `- [ ]` steps as you go." + review_hint(planning=False) +
+            " Disable this nudge with POISE_NUDGE_PLAN=0."
         )
     return 0
 

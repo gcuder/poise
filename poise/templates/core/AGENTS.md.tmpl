@@ -74,7 +74,7 @@ make plan name=<slug> # create a new execution plan
 Multi-step work (more than two files / modules) gets an execution plan in
 `docs/exec-plans/active/` **before editing — do not start editing until the plan
 exists.** Simple tasks (single file, one session): work directly. The plan gate
-(`scripts/require_plan.py`, on by default) enforces this; disable with `POISE_GATE=0`.
+(`scripts/require_plan.py`, on by default) enforces this; disable with `POISE_GATE=0`.{{APPROVAL_AGENTS}}
 
 **Active plans are created automatically.** When you approve a plan in Claude
 Code's plan mode, the `ExitPlanMode` hook writes it to

@@ -47,6 +47,12 @@ OBSOLETE = ("scripts/migrate_okf.py", ".pi/hooks/archive_plans.py")
 CODEX_BEGIN, CODEX_END = "# >>> poise hooks >>>", "# <<< poise hooks <<<"
 CODEX_OWNED = re.compile(r"\.codex/hooks/(session_start|user_prompt_submit|stop_nudge|pre_bash|pre_edit|post_edit)\.sh")
 CLAUDE_OWNED = re.compile(r"\.claude/hooks/[a-z_]+\.sh")
+# Generated only while `plan_gate.review` is on, and removed when it is switched off.
+REVIEW_FILES = ("scripts/_review.py", "scripts/plan_review.py", "scripts/plan_review.html", ".claude/hooks/plan_review.sh")
+REVIEW_TOOL = "review_plan"
+# Agents may start in a subdirectory, so the server is found through Git.
+REVIEW_SERVER = 'exec python3 "$(git rev-parse --show-toplevel)/scripts/plan_review.py"'
+REVIEW_TIMEOUT = 1800  # seconds; plan_review.py answers before this
 
 
 def version() -> str:
@@ -163,7 +169,7 @@ def detect(repo: Path) -> dict:
         "commands": commands,
         "checks": checks,
         "guard": {"dangerous": [], "secrets": []},
-        "plan_gate": {"threshold": 2, "stale_days": 30, "commit": "agent"},
+        "plan_gate": {"threshold": 2, "stale_days": 30, "commit": "agent", "review": False},
         "docs": {"frontmatter": True},
     }
 
@@ -231,6 +237,83 @@ def adopt(repo: Path) -> dict:
     return config
 
 
+# ── Plan review in the browser (plan_gate.review) ────────────────────────────
+
+REVIEW_TARGET = """
+# Open a plan's review in your browser: make review [name=<slug>]. For you, not
+# for the agent: it opens the page itself when it submits a plan.
+.PHONY: review
+review:
+	@python3 scripts/plan_review.py --open $(name)
+"""
+
+
+# How a plan gets approved, as the plan commands and entry files put it: (review off, review on).
+_REVIEW = ("Call the `review_plan` tool with the plan's path. It opens the plan in the\n"
+           "{pad}user's browser and waits for their decision. Answer every comment in the plan\n"
+           "{pad}and call it again until it returns `approved`; only then edit source files.\n"
+           "{pad}Never write `review` or `verified` into the plan yourself.")
+APPROVAL = {
+    "APPROVAL_CLAUDE": (
+        "Ask the user to confirm before starting implementation. Once they confirm,\n"
+        '   add `verified: [{by: "human:<their git user.email>", at: <UTC timestamp>}]`\n'
+        "   to the frontmatter.", _REVIEW.format(pad="   ")),
+    "APPROVAL_OPENCODE": ("Ask the user to confirm before implementing.", _REVIEW.format(pad="   ")),
+    "APPROVAL_PI": ("Summarise the approach and wait for explicit user approval before implementing.", _REVIEW.format(pad="")),
+    "APPROVAL_WORKFLOW": ("", "\n- " + _REVIEW.format(pad="  ") + "\n  In plan mode, leave it first: the tool needs to write the plan."),
+    "APPROVAL_AGENTS": ("", "\nA plan also needs the user's approval in the browser: submit it with the\n"
+                            "`review_plan` tool and edit source files only once it returns `approved`."),
+}
+
+
+def reviewing(config: dict) -> bool:
+    return config["plan_gate"].get("review") is True
+
+
+def with_review(kind: str, text: str) -> str:
+    """Our part of an agent's settings, extended with the review tool."""
+    if kind == "claude":
+        settings = json.loads(text)
+        gates = settings["hooks"]["PreToolUse"]
+        for group in gates:
+            if any("pre_write_plan_gate.sh" in hook["command"] for hook in group["hooks"]):
+                group["matcher"] += f"|mcp__poise__{REVIEW_TOOL}"
+        gates.append({"matcher": "ExitPlanMode", "hooks": [{
+            "type": "command", "command": 'bash "$CLAUDE_PROJECT_DIR/.claude/hooks/plan_review.sh"',
+            "timeout": REVIEW_TIMEOUT}]})
+        return json.dumps(settings, indent=2) + "\n"
+    if kind == "codex":
+        server = (
+            "\n# Plan review: the `review_plan` tool opens a page in your browser and waits.\n"
+            f"[mcp_servers.poise]\ncommand = \"sh\"\nargs = [\"-c\", '{REVIEW_SERVER}']\n"
+            # Codex passes servers a short list of variables; these find your browser.
+            'env_vars = ["BROWSER", "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "SSH_CONNECTION", "WSL_DISTRO_NAME"]\n'
+            f"tool_timeout_sec = {REVIEW_TIMEOUT}\n")
+        text = text.replace('matcher = "^(apply_patch|Edit|Write)$"',
+                            f'matcher = "^(apply_patch|Edit|Write|mcp__poise__{REVIEW_TOOL})$"', 1)
+        return text.replace(CODEX_END, server + CODEX_END)
+    if kind == "opencode":
+        config = json.loads(text)
+        config["mcp"] = {"poise": {"type": "local", "command": ["sh", "-c", REVIEW_SERVER]}}
+        return json.dumps(config, indent=2) + "\n"
+    return text
+
+
+def merge_mcp_json(current: str, on: bool) -> str:
+    """Claude Code's .mcp.json with our server added or taken out. Empty: no file needed."""
+    try:
+        config = json.loads(current) if current.strip() else {}
+        servers = dict(config.get("mcpServers") or {})
+    except (ValueError, AttributeError, TypeError):
+        raise SystemExit("poise: .mcp.json is not valid JSON; fix it and rerun.")
+    servers.pop("poise", None)
+    if on:
+        servers["poise"] = {"command": "python3", "args": ["${CLAUDE_PROJECT_DIR:-.}/scripts/plan_review.py"]}
+    if not servers and set(config) <= {"mcpServers"}:
+        return ""
+    return json.dumps({**config, "mcpServers": servers}, indent=2) + "\n"
+
+
 # ── Values for the templates ─────────────────────────────────────────────────
 
 def rule_bullets(config: dict) -> list[str]:
@@ -288,6 +371,8 @@ def values(config: dict) -> dict[str, str]:
         "PRE_PUSH_PROJECT_COMMANDS": pre_push,
         "STRUCTURAL_TEST_LINE": "\n\tpython3 -m pytest tests/test_architecture.py -q" if python else "",
         "STRUCTURAL_STYLE_TEST_LINE": "\n\tpython3 -m pytest tests/test_style.py -q" if python else "",
+        "REVIEW_TARGET": REVIEW_TARGET if reviewing(config) else "",
+        **{name: texts[reviewing(config)] for name, texts in APPROVAL.items()},
         "FORMAT_TOOL": commands.get("format") or "none configured",
         "LINT_TOOL": commands.get("lint") or "none configured",
         "TYPECHECK_TOOL": commands.get("typecheck") or "none configured",
@@ -331,6 +416,8 @@ def plan(config: dict) -> list[tuple[str, Path, str]]:
             continue  # the structural tests are pytest files
         if dest == "docs/decisions/ADR-template.md":
             continue  # a pattern the agent copies per decision, not a doc
+        if dest in REVIEW_FILES and not reviewing(config):
+            continue
         managed = dest.startswith(("scripts/", "tests/")) or dest == "poise.mk"
         items.append((dest, template, "managed" if managed else "once"))
     special = {".claude/settings.json": "claude", ".codex/config.toml": "codex",
@@ -339,6 +426,8 @@ def plan(config: dict) -> list[tuple[str, Path, str]]:
         base = TEMPLATES / "agents" / agent
         for template in _under(base):
             dest = _dest(template.relative_to(base))
+            if dest in REVIEW_FILES and not reviewing(config):
+                continue
             items.append((dest, template, special.get(dest, "managed")))
     return items
 
@@ -391,9 +480,15 @@ def merge_opencode(current: str, ours: str) -> str:
         config = json.loads(current) if current.strip() else {}
     except ValueError:
         raise SystemExit("poise: .opencode/opencode.json is not valid JSON; fix it and rerun.")
+    if "plan_review.py" in json.dumps((config.get("mcp") or {}).get("poise")):  # ours: put back below while review is on
+        del config["mcp"]["poise"]
+        if not config["mcp"]:
+            del config["mcp"]
     for key, value in json.loads(ours).items():
         if key == "instructions":
             config[key] = list(dict.fromkeys([*config.get(key, []), *value]))
+        elif key == "mcp":
+            config[key] = {**config.get(key, {}), **value}
         else:
             config.setdefault(key, value)
     return json.dumps(config, indent=2) + "\n"
@@ -434,7 +529,7 @@ def apply(repo: Path, config: dict, force: bool = False, dry: bool = False) -> d
             text = _strip_frontmatter(text)
         current = target.read_text(errors="ignore") if target.is_file() else None
         if kind in MERGES:
-            text = MERGES[kind](current or "", text)
+            text = MERGES[kind](current or "", with_review(kind, text) if reviewing(config) else text)
             out["unchanged"].append(dest) if text == current else write(dest, text)
         elif kind == "once":
             out["kept"].append(dest) if current is not None else write(dest, text)
@@ -460,14 +555,37 @@ def apply(repo: Path, config: dict, force: bool = False, dry: bool = False) -> d
             out["written"].append("Makefile (added `include poise.mk`)")
     if "claude-code" in config["agents"] and not (repo / "CLAUDE.md").exists():
         write("CLAUDE.md", "# See AGENTS.md\n")
+    if "claude-code" in config["agents"]:
+        servers = repo / ".mcp.json"
+        current = servers.read_text() if servers.is_file() else ""
+        if reviewing(config) or "plan_review.py" in current:  # otherwise none of our business
+            text = merge_mcp_json(current, reviewing(config))
+            if not text:
+                if not dry:
+                    servers.unlink()
+                out["removed"].append(".mcp.json")
+            elif not current or json.loads(text) != json.loads(current):
+                write(".mcp.json", text)
     for keep in ("docs/exec-plans/active/.gitkeep", "docs/exec-plans/completed/.gitkeep", "docs/decisions/.gitkeep"):
         if not (repo / keep).parent.is_dir() or not any((repo / keep).parent.iterdir()):
             write(keep, "")
     if _append_lines(repo / ".gitignore", ["docs/.gc-report-*.md"], dry):
         out["written"].append(".gitignore (gc reports)")
+    if reviewing(config) and _append_lines(repo / ".gitignore", [".poise/"], dry):
+        out["written"].append(".gitignore (plan review sessions)")
     if _append_lines(repo / ".gitattributes", ["docs/exec-plans/log.md merge=union", "docs/exec-plans/index.md merge=union"], dry):
         out["written"].append(".gitattributes (union merges)")
 
+    for dest in REVIEW_FILES:
+        target = repo / dest
+        if dest in files or not target.is_file():
+            continue
+        if force or _sha(target.read_text(errors="ignore")) == recorded.get(dest):
+            if not dry:
+                target.unlink()
+            out["removed"].append(dest)
+        else:
+            out["notes"].append(f"{dest} was edited by hand and is no longer used: delete it, or run with --force.")
     for dest in OBSOLETE:
         if (repo / dest).is_file():
             if not dry:
@@ -533,6 +651,8 @@ def problems(config: dict) -> list[str]:
             re.compile(rule["pattern"])
         except (re.error, KeyError, TypeError):
             found.append(f"style.banned_logging: bad entry {rule}")
+    if not isinstance(config["plan_gate"].get("review", False), bool):
+        found.append("plan_gate.review: must be true or false")
     for check in config["checks"]:
         if not (isinstance(check, dict) and check.get("command") and isinstance(check.get("args"), list)
                 and isinstance(check.get("extensions"), list)):

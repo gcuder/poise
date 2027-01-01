@@ -113,18 +113,29 @@ def emit(messages: list[str]) -> None:
         print("\n".join(messages))
 
 
-def main() -> int:
-    text = plan_text()
-    if text is None:
-        return 0
+def slug_of(text: str) -> str:
+    """The file name a plan gets: its title, so a revised plan keeps its file."""
     try:
         meta, body = _okf.split(text)
     except ValueError:
-        return 0
-    meta = meta or {}
+        return ""
+    return slugify(str((meta or {}).get("title") or _okf.first_title(body) or "").strip())
 
+
+def save(text: str, by: str, approved: bool) -> tuple[Path, dict, str]:
+    """Write a plan to active/ as an OKF exec plan: (path, frontmatter, body).
+
+    `approved` records the person who accepted it in plan mode. With browser
+    review on, a plan cannot bring its own approval, and one already in the
+    file is kept while the design is the one that was approved.
+    Raises OSError or ValueError.
+    """
+    review = _plans.review_enabled()
+    meta, body = _okf.split(text)
+    meta = {k: v for k, v in (meta or {}).items() if not (review and k in ("review", "verified"))}
     title = str(meta.get("title") or _okf.first_title(body) or "").strip()
     slug = slugify(title) or time.strftime("plan-%Y%m%d-%H%M%S")
+    dest = _okf.project_dir() / "docs" / "exec-plans" / "active" / f"{slug}.md"
     now = _okf.now_iso()
 
     out: dict = {"type": "Exec Plan"}
@@ -135,24 +146,42 @@ def main() -> int:
         out["description"] = desc
     out["status"] = "draft"
     out.update({k: v for k, v in meta.items() if k not in out})
-    out["generated"] = {"by": _arg("--by", "claude-code/plan-mode"), "at": now}
+    out["generated"] = {"by": by, "at": now}
     email = _okf.git_user_email()
-    if email:
+    if approved and email:
         out["verified"] = [{"by": f"human:{email}", "at": now}]
+    if review and dest.is_file():
+        import _review
+        before = _okf.read(dest)[0] or {}
+        # A plan sent as text often leaves these out; do not lose them.
+        out.update({k: before[k] for k in ("tags", "affects") if k in before and k not in out})
+        if _review.approval(dest) == "approved" and before["review"]["digest"] == _review.digest(text):
+            out.update({k: before[k] for k in ("verified", "review") if k in before})
 
-    dest = _okf.project_dir() / "docs" / "exec-plans" / "active" / f"{slug}.md"
-    try:
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(_okf.join(out, body))
-    except OSError as error:
-        emit([f"[poise] could not write active plan: {error}"])
-        return 0
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(_okf.join(out, body))
     try:
         import check_okf
         check_okf.write_indexes(only_existing=True)
-    except Exception:  # never fail the hook over an index refresh
+    except Exception:  # never fail over an index refresh
         pass
-    messages = [f"[poise] active plan: docs/exec-plans/active/{slug}.md"]
+    return dest, out, body
+
+
+def main() -> int:
+    text = plan_text()
+    if text is None:
+        return 0
+    try:
+        dest, out, body = save(text, _arg("--by", "claude-code/plan-mode") or "", approved=True)
+    except ValueError:
+        return 0
+    except OSError as error:
+        emit([f"[poise] could not write active plan: {error}"])
+        return 0
+    messages = [f"[poise] active plan: docs/exec-plans/active/{dest.name}"]
+    if _plans.review_enabled():
+        messages.append(f"[poise]{_plans.review_note(dest)}")
     missing = _plans.missing_sections(body)
     if missing:
         messages.append(f"[poise] plan is missing: {', '.join(missing)}. Fill them in from "

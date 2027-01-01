@@ -130,6 +130,23 @@ test('an agent that sets no marker is still recognised by the files its edit hoo
   assert.match(commit.stderr, /POISE PLAN GATE: /);
 });
 
+test('the commit that ticks the last box is not blocked; a plan finished earlier opens nothing', async (t) => {
+  const w = await workspace(t);
+  const agent = () => w.gate('--staged', {}, { CLAUDECODE: '1' });
+  for (const name of ['a', 'b', 'c']) await w.put(`app/services/${name}.py`, 'x = 1\n');
+  await w.put('docs/exec-plans/active/plan.md', '# Plan\n\n- [x] one\n- [ ] two\n');
+  w.git(['add', 'docs']);
+  w.git(['commit', '-qm', 'plan', '--no-verify']);
+  await w.put('docs/exec-plans/active/plan.md', '# Plan\n\n- [x] one\n- [x] two\n');
+  w.git(['add', '-A']);
+  assert.deepEqual([agent().status, agent().stderr], [0, '']);
+  // Committed as finished and left in active/: the next change needs its own plan.
+  w.git(['commit', '-qm', 'work', '--no-verify']);
+  for (const name of ['d', 'e', 'f']) await w.put(`app/services/${name}.py`, 'x = 1\n');
+  w.git(['add', '-A']);
+  assert.equal(agent().status, 1);
+});
+
 test('files are counted per task: a new prompt starts the count again', async (t) => {
   const w = await workspace(t);
   const prompt = (text, env) => spawnSync('python3', ['scripts/nudge_plan.py'], {

@@ -1,7 +1,7 @@
 /** Native Pi hooks for {{REPO_NAME}}. Requires Pi >= 0.99.2 and Python 3.10+. */
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -12,6 +12,7 @@ import { withFileMutationQueue } from "@earendil-works/pi-coding-agent";
 const ROOT = realpathSync(resolve(dirname(fileURLToPath(import.meta.url)), "../.."));
 const LIMIT = 12_000;
 const TIMEOUT_MS = 120_000;
+const REVIEW_TOOL = "mcp__poise__review_plan";
 
 type Result = { code: number; output: string };
 function bounded(text: string): string {
@@ -117,6 +118,13 @@ export default function (pi: ExtensionAPI) {
   const gate = serial();
   const checks = serial();
 
+  // Generated only while plan_gate.review is on: the `review_plan` tool, which
+  // opens a plan in the browser and waits. Its progress messages keep the call alive.
+  const reviewer = resolve(ROOT, "scripts/plan_review.py");
+  if (existsSync(reviewer)) {
+    pi.registerMcpServer("poise", { command: "python3", args: [reviewer], cwd: ROOT, exposure: "direct", timeout: 120 });
+  }
+
   pi.on("session_start", async () => {
     if (process.env.POISE_BRIEF === "0") return;
     const result = await script("session_brief.py");
@@ -145,6 +153,13 @@ export default function (pi: ExtensionAPI) {
       // echoes the command, which may hold a literal secret.
       const result = await script("guard_command.py", { tool_input: { command: event.input.command } }, [], ctx.signal);
       if (result.code === 2 && result.output.startsWith("BLOCKED:")) return { block: true, reason: result.output };
+      return;
+    }
+    if (event.toolName === REVIEW_TOOL) {
+      // The gate only notes which plan this session submitted.
+      await gate(() => script("require_plan.py", {
+        session_id: gateSession(ctx), tool_name: event.toolName, tool_input: event.input,
+      }, ["--pretooluse"], ctx.signal));
       return;
     }
     if (!["write", "edit"].includes(event.toolName) || process.env.POISE_GATE === "0") return;

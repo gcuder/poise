@@ -29,7 +29,7 @@ endif
 	     -e "s|<you>|$$(git config user.email || echo unknown)|" \
 	     docs/exec-plans/template.md > docs/exec-plans/active/$(name).md
 	@echo "Plan created: docs/exec-plans/active/$(name).md"
-
+{{REVIEW_TARGET}}
 # Check docs/ (frontmatter, index listings, stale pages). Advisory.
 check-docs:
 	python3 scripts/check_okf.py
