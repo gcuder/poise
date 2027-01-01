@@ -11,6 +11,7 @@ import json
 import re
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -23,6 +24,9 @@ import _plans  # noqa: E402
 
 LINK = re.compile(r"(?<!!)\[[^\]]*\]\(\s*<?([^)\s>]+)")
 MENTION = re.compile(r"(?<![\w/.-])docs/[\w./-]+\.md\b")
+# `path`, `path`: note. The way a plan's Changes list names files, as _review.py reads it too.
+NAMED = re.compile(r"((?:`[^`\s]+`(?:\s*,\s*and\s+|\s*,\s*|\s+and\s+)?)+)\s*(?:[:\u2014\u2013-]\s*)?(.*)")
+PATH = re.compile(r"(?!/|.*\.\.)[\w@.+*/\[\]{}-]+")
 SCHEME = re.compile(r"^[a-z][a-z0-9+.-]*:", re.IGNORECASE)
 KNOWN = {"type", "title", "description", "tags", "status", "decision_status", "resource", "affects", "generated",
          "verified", "stale_after", "completed_at", "review"}
@@ -43,10 +47,10 @@ def rel(path: Path) -> str:
 # ── docs/ ────────────────────────────────────────────────────────────────────
 
 def history() -> tuple[dict[str, dict], list[dict]]:
-    """The last commit of every document, and the commits themselves."""
+    """The last commit of every document, and the commits that touched one, newest first."""
     try:
         log = subprocess.run(
-            ["git", "-c", "core.quotepath=off", "log", "-n", "400", "--relative", "--name-only",
+            ["git", "-c", "core.quotepath=off", "log", "-n", "400", "--relative", "--name-only", "--full-diff",
              "--format=%x01%h%x02%aI%x02%an%x02%s", "--", "docs", "AGENTS.md", "poise.json"],
             cwd=REPO, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20).stdout
     except (OSError, subprocess.SubprocessError):
@@ -56,11 +60,13 @@ def history() -> tuple[dict[str, dict], list[dict]]:
     for entry in log.split("\x01")[1:]:
         head, _, files = entry.partition("\n")
         commit = dict(zip(("id", "at", "by", "subject"), head.split("\x02")))
-        commit["files"] = [line for line in files.splitlines() if line]
+        named = [line for line in files.splitlines() if line]
+        commit["count"] = len(named)
+        commit["files"] = [name for name in named if name.startswith("docs/") or name in ("AGENTS.md", "poise.json")]
         for name in commit["files"]:
             last.setdefault(name, {key: commit[key] for key in ("at", "by", "subject")})
         commits.append(commit)
-    return last, commits[:12]
+    return last, commits
 
 
 def links(path: Path, body: str) -> list[dict]:
@@ -121,6 +127,63 @@ def steps(body: str) -> list[dict]:
             for done, open_ in [(_plans.CHECKED_RE.match(line), _plans.UNCHECKED_RE.match(line))] if done or open_]
 
 
+def home_of(path: Path) -> str | None:
+    """The layer, or the module any layer may use, that a file belongs to."""
+    import _source
+    import check_architecture as arch
+    return arch.layer_of(path) or next((part for part in _source.rel(path).parts if part in arch.CROSS_CUTTING), None)
+
+
+def planned(body: str, active: bool) -> dict:
+    """The files of the Changes list. `whole`: the list says nothing that is not in `files`."""
+    items: list[str] = []
+    whole = True
+    for line in _plans.sections(body).get("changes", "").splitlines():
+        bullet = re.match(r"[-*]\s+(.*)", line)
+        if bullet:
+            items.append(bullet.group(1))
+        elif line.strip():
+            inside = line[0] in " \t" and items and not re.match(r"\s*([-*]|\d+\.)\s", line)
+            whole = whole and bool(inside)
+            if inside:
+                items[-1] += f" {line.strip()}"
+    files = []
+    for item in items:
+        found = NAMED.match(item)
+        paths = re.findall(r"`([^`]+)`", found.group(1)) if found else []
+        if not paths or not all(PATH.fullmatch(path) for path in paths):
+            whole = False
+            continue
+        note = found.group(2).strip()
+        said = re.match(r"\W*(?:an?\s+)?(new|removed?|deleted?)\b", note, re.IGNORECASE)
+        for path in paths:
+            # What the plan says counts. Otherwise a file that an open plan names and nobody has written yet is new.
+            state = ("new" if said.group(1).lower() == "new" else "removed") if said else \
+                "new" if active and not (REPO / path).exists() else "changed"
+            files.append({"path": path, "state": state, "note": note, "home": home_of(REPO / path)})
+    return {"files": files, "whole": whole}
+
+
+def rounds(slug: str, state: dict) -> list[dict]:
+    """Every revision that was sent for review, with what the reviewer said. Only on the machine it happened on."""
+    import _review
+    out = []
+    for number in range(1, int(state.get("revision") or 0) + 1):
+        try:
+            sent = (_review.review_dir(slug) / f"r{number}.md").stat().st_mtime
+        except OSError:
+            continue
+        last = number == state["revision"]
+        said = getattr(_review, "_feedback_on", lambda *_: [])(slug, number) + (state.get("feedback") or [] if last else [])
+        out.append({"revision": number, "at": state.get("submitted_at") if last else datetime.fromtimestamp(sent, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "status": state.get("status") if last else "", "decided_at": state.get("decided_at") if last else "",
+                    "comments": [{"quote": text_of(item.get("quote")), "comment": text_of(item.get("comment"))} for item in said]})
+    # In a copied folder every file is as old as the copy. A round still comes before the next one.
+    for earlier, later in reversed(list(zip(out, out[1:]))):
+        earlier["at"] = min(earlier["at"], later["at"] or earlier["at"])
+    return out
+
+
 def review_of(path: Path) -> dict | None:
     """Where the plan stands in the browser review, or None while that is off."""
     if not getattr(_plans, "review_enabled", bool)():
@@ -132,15 +195,21 @@ def review_of(path: Path) -> dict | None:
     except _review.Invalid:
         current = False
     return {"approval": _review.approval(path), "status": state.get("status", ""), "current": current,
-            "revision": state.get("revision", 0), "submitted_at": state.get("submitted_at", "")}
+            "revision": state.get("revision", 0), "submitted_at": state.get("submitted_at", ""),
+            "rounds": rounds(path.stem, state)}
 
 
-def plan(path: Path, active: bool) -> dict:
-    _, body = _okf.read(path)
+def plan(path: Path, active: bool, commits: list[dict]) -> dict:
+    meta, body = _okf.read(path)
+    approved = (meta or {}).get("review")
+    approved = approved if isinstance(approved, dict) and approved.get("status") == "approved" else {}
+    names = {f"docs/exec-plans/{folder}/{path.name}" for folder in ("active", "completed")}
     return {"slug": path.stem, "path": rel(path), "active": active, "state": _plans.plan_state(path) if active else "completed",
             "age_days": _plans.age_days(path) if active else 0, "steps": steps(body),
             "open_questions": _plans.open_questions(body), "missing": _plans.missing_sections(body) if active else [],
-            "review": review_of(path) if active else None}
+            "review": review_of(path), "changes": planned(body, active),
+            "approved": {"by": text_of(approved.get("by")), "at": text_of(approved.get("at")), "revision": approved.get("revision")} if approved else None,
+            "commits": [{key: value for key, value in commit.items() if key != "files"} for commit in commits if names & set(commit["files"])]}
 
 
 def repository() -> dict:
@@ -153,9 +222,9 @@ def repository() -> dict:
     return {
         "config": _config.load(), "config_problem": _config.problem() or "", "required_sections": _plans.REQUIRED_SECTIONS,
         "documents": [document(path, last) for path in paths],
-        "plans": [plan(path, True) for path in _plans.iter_active_plans()]
-                 + [plan(path, False) for path in sorted(completed.glob("*.md")) if path.name not in _okf.RESERVED],
-        "commits": commits,
+        "plans": [plan(path, True, commits) for path in _plans.iter_active_plans()]
+                 + [plan(path, False, commits) for path in sorted(completed.glob("*.md")) if path.name not in _okf.RESERVED],
+        "commits": commits[:12],
     }
 
 
@@ -189,7 +258,7 @@ def quality() -> dict:
     files = arch.source_files()
     for path in files:
         boundary += map(violation, arch.check_file(path))
-        home = arch.layer_of(path) or next((part for part in _source.rel(path).parts if part in cross), None)
+        home = home_of(path)
         if home is None:
             continue
         counts[home] = counts.get(home, 0) + 1

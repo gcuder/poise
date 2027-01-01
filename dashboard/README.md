@@ -31,11 +31,17 @@ The page opens in your browser and runs until you press Ctrl-C. `--no-browser` o
 |---|---|
 | **Overview** | What waits for you, what waits for your agent, and the layers of your code |
 | **Docs** | Every document by kind, tag and trust. The map shows which ones link to each other |
-| **Plans** | Progress of each plan. Review one, comment on any part of it, and approve it |
+| **Plans** | Progress of each plan. Review one, comment on any part of it, and approve it. "Decisions" lists what was chosen in every plan, with a search |
 | **Quality** | The boundary, style and docs checks, the largest files, and the gaps your team wrote down |
 | **Settings** | `poise.json` as a form. You see the exact change before it is saved |
 
 Press ⌘K (Ctrl K) to search all documents. Pages follow the files: when your agent ticks off a step, the plan moves.
+
+When your agent submits a plan and the dashboard is on your screen, the plan opens right there. A separate tab opens if the page is hidden, if you have unsaved settings, or if you are in the middle of another review. This needs a harness of the same version or newer: say "upgrade harness" to your agent.
+
+A plan's page draws its `## Changes` list on the layers of your code: which layers it touches, and which files are new, changed or removed. Each bullet starts with the files in backticks. Start the note with "new" or "removed" to say so yourself. Otherwise a file that does not exist yet counts as new. The imports are the ones in the code today, not a prediction.
+
+Below the plan, its history lists the review rounds with their comments, the approval, and the commits that touched the plan file (among the last 400 that touched the docs). Review rounds are only on the machine where they happened.
 
 The docs pages use the [Open Knowledge Format](https://github.com/GoogleCloudPlatform/open-knowledge-format) frontmatter that poise writes: type, description, tags, who wrote a document, who checked it, and when it is due for a review. Without frontmatter the pages still work and show less.
 

@@ -8,7 +8,9 @@ import { el, plural } from "./dom.js";
 // go deep enough to pass beside the names under the line.
 const bend = (arc) => (arc.allowed ? 30 : 74) + 24 * Math.abs(arc.a - arc.b);
 
-export function layerLine(quality) {
+/** `touched`: layer → the files a plan changes there. Those layers are filled, and only their imports are drawn. */
+export function layerLine(all, touched = null) {
+  const quality = touched ? { ...all, touched, imports: all.imports.filter((item) => touched.has(item.from) || touched.has(item.to)) } : all;
   const host = el("div", { class: "layers" });
   const draw = () => {
     const width = host.clientWidth;
@@ -21,13 +23,14 @@ export function layerLine(quality) {
   return [host, notes(quality)];
 }
 
-function notes({ cross_cutting: cross, imports, layers }) {
+function notes({ cross_cutting: cross, imports, layers, touched }) {
   const wrong = imports.filter((item) => !item.allowed), names = new Set(layers.map((layer) => layer.name));
   const any = imports.some((item) => item.allowed && names.has(item.from) && names.has(item.to));
   return el("div", { class: "legend" },
-    any && el("span", {}, el("i", { class: "key" }), "Imports, always towards the start"),
+    touched && el("span", {}, el("i", { class: "key filled" }), "Changed by this plan"),
+    any && el("span", {}, el("i", { class: "key" }), touched ? "Imports as they are today" : "Imports, always towards the start"),
     wrong.length > 0 && el("span", {}, el("i", { class: "key wrong" }), "Against the order"),
-    cross.length > 0 && el("span", {}, "Any layer may use ", cross.map((item, n) => [n > 0 && ", ", el("code", {}, item.name)])));
+    !touched && cross.length > 0 && el("span", {}, "Any layer may use ", cross.map((item, n) => [n > 0 && ", ", el("code", {}, item.name)])));
 }
 
 /** Arcs between layers: the thicker, the more imports. */
@@ -47,10 +50,12 @@ function light(svg) {
   svg.addEventListener("focusout", () => set(""));
   return svg;
 }
-const label = ({ layers, imports }) => `Layers in order: ${layers.map((layer) => layer.name).join(", ")}. ${imports.filter((item) => !item.allowed).map(said).join(". ") || "No import is against the order"}.`;
+const label = ({ layers, imports, touched }) => touched ? `Layers in order: ${layers.map((layer) => `${layer.name}${touched.has(layer.name) ? ` (${plural(touched.get(layer.name).length, "file")} in this plan)` : ""}`).join(", ")}.` : `Layers in order: ${layers.map((layer) => layer.name).join(", ")}. ${imports.filter((item) => !item.allowed).map(said).join(". ") || "No import is against the order"}.`;
 const drawn = (arc, d, node) => el("g", { class: `arc${arc.allowed ? "" : " wrong"}`, data: { ends: `${arc.from} ${arc.to}` } },
   el("title", {}, said(arc)), el("path", { d, "stroke-width": arc.weight, class: "stroke" }), el("path", { d, class: "reach" }), node);
-const stop = (layer, x, y, ...texts) => el("g", { class: "stop", tabindex: 0, data: { layer: layer.name, ends: layer.name }, "aria-label": `${layer.name}, ${plural(layer.files, "file")}` },
+const under = ({ touched }, layer) => (!touched ? plural(layer.files, "file") : touched.has(layer.name) ? plural(touched.get(layer.name).length, "file") : "");
+const stop = (quality, layer, x, y, ...texts) => el("g", { class: `stop${quality.touched?.has(layer.name) ? " touched" : quality.touched ? " calm" : ""}`, tabindex: 0, data: { layer: layer.name, ends: layer.name },
+  "aria-label": [layer.name, under(quality, layer)].filter(Boolean).join(", ") },
   el("circle", { cx: x, cy: y, r: 20, class: "reach" }), el("circle", { cx: x, cy: y, r: 8 }), texts);
 
 function flat(quality, width) {
@@ -68,8 +73,8 @@ function flat(quality, width) {
       const middle = (x(arc.a) + x(arc.b)) / 2, down = y + 11 + bend(arc);
       return drawn(arc, path(arc), !arc.allowed && el("text", { x: middle, y: down + 18, "text-anchor": "middle", class: "bad" }, plural(arc.count, "import")));
     }),
-    layers.map((layer, n) => stop(layer, x(n), y,
-      el("text", { x: x(n) + 15, y: y + 25, class: "name" }, layer.name), el("text", { x: x(n) + 15, y: y + 42, class: "sub" }, plural(layer.files, "file"))))));
+    layers.map((layer, n) => stop(quality, layer, x(n), y,
+      el("text", { x: x(n) + 15, y: y + 25, class: "name" }, layer.name), el("text", { x: x(n) + 15, y: y + 42, class: "sub" }, under(quality, layer))))));
 }
 
 function upright(quality, width) {
@@ -80,5 +85,5 @@ function upright(quality, width) {
   };
   return light(el("svg", { width, height, viewBox: `0 0 ${width} ${height}`, role: "img", "aria-label": label(quality) },
     el("path", { d: `M${x} 8V${height - 10}`, class: "spine" }), all.map((arc) => drawn(arc, path(arc))),
-    layers.map((layer, n) => stop(layer, x, y(n), el("text", { x: x + 62, y: y(n) + 1, class: "name" }, layer.name), el("text", { x: x + 62, y: y(n) + 18, class: "sub" }, plural(layer.files, "file"))))));
+    layers.map((layer, n) => stop(quality, layer, x, y(n), el("text", { x: x + 62, y: y(n) + 1, class: "name" }, layer.name), el("text", { x: x + 62, y: y(n) + 18, class: "sub" }, under(quality, layer))))));
 }
