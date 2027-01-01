@@ -11,7 +11,9 @@
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "0.99.2",
     "@opencode-ai/plugin": "1.19.4",
+    "@oxlint/plugins": "1.78.0",
     "@types/node": "^22.19.0",
+    "oxlint": "1.78.0",
     "typescript": "^5.9.3"
   }
 }
