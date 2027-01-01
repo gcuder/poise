@@ -149,7 +149,7 @@ The Python rules are written for Python 3.12+. The TypeScript and JavaScript rul
 
 ### See it all in your browser
 
-The [dashboard](dashboard/) shows your docs, plans, findings and rules, for all your projects and their worktrees. Review a plan there, or change `poise.json` in a form that shows the exact change before saving. Type this in any folder:
+The [dashboard](dashboard/) shows your docs, plans, findings and rules, for all your projects and their worktrees. Review a plan there, or change `poise.json` in a form that can show the exact change before you save it. Type this in any folder:
 
 ```bash
 poise

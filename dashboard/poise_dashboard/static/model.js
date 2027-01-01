@@ -146,7 +146,7 @@ export function standing(plan) {
   if (state === "finished") return { key: "finished", label: "All steps done" };
   if (state === "stale") return { key: "stale", label: `No change for ${plan.age_days} days` };
   if (review) {
-    if (review.current && review.status === "pending") return { key: "waiting", label: "Waiting for you", yours: true };
+    if (review.current && review.status === "pending") return { key: "waiting", label: "Needs review", yours: true };
     if (review.current && review.status === "changes_requested") return { key: "revising", label: "Being revised" };
     if (review.current && review.status === "cancelled") return { key: "cancelled", label: "Review cancelled" };
     if (review.approval === "changed") return { key: "unapproved", label: "Changed after approval", yours: true };

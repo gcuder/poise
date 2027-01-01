@@ -197,7 +197,7 @@ def prepare(repo: Path, changes: object) -> tuple[str, str, dict]:
     wrong = {path: message for path, message in problems(config).items()
              if old.get(path) != message or any(path == name or path.startswith(f"{name}.") for name in touched)}
     diff = list(difflib.unified_diff(before.splitlines(), after.splitlines(), lineterm="", n=2))[2:]
-    return before, after, {"digest": digest(before), "problems": wrong, "diff": diff,
+    return before, after, {"digest": digest(before), "problems": wrong, "diff": diff, "text": after,
                            "upgrade": any_of(ON_UPGRADE), "prose": any_of(IN_PROSE)}
 
 

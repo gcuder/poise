@@ -1,50 +1,61 @@
-// All projects: where the dashboard always starts. Click one to be in it.
+// All projects: where the dashboard always starts. Open one to be in it.
 
-import { copier, el, icon, plural, toast, when } from "../dom.js";
+import { copier, dialog, el, icon, plural, toast } from "../dom.js";
 import { post } from "../api.js";
 import { branchOf, standing, yours } from "../model.js";
 import { plain } from "../markdown.js";
-import { section } from "../parts.js";
+import { button, empty, heading, row, rows, section } from "../parts.js";
 
 const ASK = "Use the poise skill: generate harness for this repo\n";
 export const pageOf = (checkout, plan) => `/p/${checkout.id}/${plan ? `#/plans/${encodeURIComponent(plan.slug)}${standing(plan).key === "waiting" ? "/review" : ""}` : ""}`;
 
-let typed = "", wrong = ""; // what is being added stays while the page follows the files
-export const adding = () => typed.trim() !== "";
+let sought = ""; // stays while the page follows the files
 
 export function projects({ projects: all, view_only, look }) {
-  return { title: "Projects", node: el("div", { class: "page narrow" },
-    el("header", { class: "head" }, el("div", {}, el("h1", {}, all.length ? "Projects" : "Add your first project"), !all.length && el("p", { class: "lede" }, "A project is a repository on this machine. Its worktrees come along."))),
-    all.length > 0 && el("ul", { class: "projects" }, all.map((project) => row(project, view_only, look))),
-    !view_only && form(look)) };
-}
-
-/** A click opens the main checkout, or the first worktree when only that one has a harness. */
-function row(project, locked, look) {
-  const { checkouts } = project, ready = checkouts.filter((item) => item.harness), to = ready.find((item) => item.main) ?? ready[0];
-  const forget = async () => {
-    try { await post("/api/projects/remove", { path: project.path }); toast(`${project.name} is off the list. Its files are untouched.`); await look(); } catch (error) { toast(error.message); }
-  };
-  const off = !locked && el("button", { type: "button", class: "grab", title: "Take off the list", "aria-label": `Take ${project.name} off the list`, onclick: forget }, icon("close"));
-  const about = (text, ...more) => el("div", {}, el("b", {}, project.name), project.description && el("p", {}, plain(project.description)), el("p", { class: "sub" }, text), more);
-  if (!to) {
-    return el("li", {}, el("div", { class: "project" }, about(checkouts.length ? project.path : `There is no folder at ${project.path} any more.`, checkouts.length > 0 && el("p", { class: "sub" }, "No harness yet. Open the repository in your agent and paste the instruction. It reads the code, then writes the rules and the docs.")),
-      checkouts.length > 0 && el("span", { class: "waits" }, copier("Copy the instruction", () => ASK, "Copied. Paste it to your agent in this repository."))), off);
+  const ready = all.filter((project) => project.checkouts.some((item) => item.harness)), rest = all.filter((project) => !ready.includes(project));
+  const lists = el("div", { class: "stack" });
+  function draw() {
+    const words = sought.toLowerCase().split(/\s+/).filter(Boolean), fits = (project) => words.every((word) => `${project.name} ${project.description} ${project.path}`.toLowerCase().includes(word));
+    const open = ready.filter(fits), setup = rest.filter(fits);
+    lists.replaceChildren(...[open.length > 0 && section("recent", "Recent projects", null, rows(open.map((project) => opened(project, view_only, look)))),
+      setup.length > 0 && section("setup", "Setup required", null, rows(setup.map((project) => bare(project, view_only, look))),
+        el("p", { class: "lede" }, "Paste the instructions into your coding agent in the repository. Then refresh to check for poise.json."),
+        el("button", { type: "button", class: "way", onclick: async () => { try { await look(); toast("Checked just now."); } catch (error) { toast(error.message); } } }, el("span", {}, "Refresh project status"), icon("arrow-right"))),
+      !all.length ? empty("No projects yet.", "A project is a repository on this machine. Its worktrees come along.") : !open.length && !setup.length && el("p", { class: "lede" }, "No project matches.")].filter(Boolean));
   }
-  const { documents: { specs = 0, decisions = 0, check = 0 }, plans, changed } = to, turn = ready.flatMap(yours).length, others = ready.length - 1;
-  const said = to.reading ? "Reading…" : to.problem ? [el("span", { class: "bad" }, "Cannot be read. "), to.problem]
-    : `${[plural(specs, "spec"), plural(decisions, "decision"), plural(plans.length, "open plan"), others > 0 && plural(others, "worktree")].filter(Boolean).join(", ")}.${changed ? ` Last commit ${when(changed)}.` : ""}`;
-  return el("li", {}, el("a", { class: "project", href: pageOf(to), title: to.path }, about(said, !to.main && el("p", { class: "sub" }, `Only the worktree ${branchOf(to)} has a harness.`)),
-    el("span", { class: "waits" }, turn > 0 && el("span", { class: "state yours" }, `${plural(turn, "plan")} to review`), check > 0 && el("span", { class: "state late" }, `${check} to check`))), off);
+  const input = el("input", { id: "find", type: "search", value: sought, placeholder: "Find a repository", "aria-label": "Find a repository", autocomplete: "off", spellcheck: false, oninput: () => { sought = input.value; draw(); } });
+  draw();
+  return { title: "Projects", node: el("div", { class: "page start" },
+    heading("Projects", !view_only && el("button", { type: "button", class: "button main", onclick: () => add(look) }, icon("plus"), "Add project")),
+    all.length > 0 && el("label", { class: "field" }, icon("search"), input), lists) };
 }
 
-function form(look) {
-  const said = el("p", { class: "sub bad", role: "alert" }, wrong);
-  const input = el("input", { id: "add", class: "find mono", value: typed, placeholder: "~/code/shop", "aria-label": "Path of the repository", autocomplete: "off", spellcheck: false, oninput: () => { typed = input.value; said.textContent = wrong = ""; } });
-  const add = async (event) => {
+function forget(project, locked, look) {
+  return !locked && el("button", { type: "button", class: "tool faint", title: "Take off the list", "aria-label": `Take ${project.name} off the list`, onclick: async () => {
+    try { await post("/api/projects/remove", { path: project.path }); toast(`${project.name} is off the list. Its files are untouched.`); await look(); } catch (error) { toast(error.message); }
+  } }, icon("x"));
+}
+/** Opens the main checkout, or the first worktree when only that one has a harness. */
+function opened(project, locked, look) {
+  const ready = project.checkouts.filter((item) => item.harness), to = ready.find((item) => item.main) ?? ready[0], turn = ready.flatMap(yours).length, check = to.documents.check ?? 0;
+  const said = to.reading ? "Reading…" : to.problem ? el("span", { class: "bad" }, `Cannot be read. ${to.problem}`)
+    : [plain(project.description).replace(/\.$/, ""), turn ? `${plural(turn, "plan")} to review` : to.plans.length > 0 && plural(to.plans.length, "open plan"), check > 0 && `${check} to check`, !to.main && `only in the worktree ${branchOf(to)}`].filter(Boolean).join(" · ") || to.path;
+  return row({ sign: "folder-git-2", title: project.name, text: said, action: el("div", { class: "actions" }, forget(project, locked, look), button(pageOf(to), "Open project")) });
+}
+function bare(project, locked, look) {
+  const there = project.checkouts.length > 0;
+  return row({ sign: "folder", title: project.name, text: there ? `${project.path} · No Poise configuration found` : `There is no folder at ${project.path} any more.`,
+    action: el("div", { class: "actions" }, forget(project, locked, look), there && copier("Copy setup instructions", () => ASK, "Copied. Paste it to your agent in this repository.")) });
+}
+
+function add(look) {
+  const wrong = el("p", { class: "wrong", role: "alert" });
+  const input = el("input", { id: "path", placeholder: "~/code/shop", autocomplete: "off", spellcheck: false, oninput: () => { wrong.textContent = ""; } });
+  const over = dialog("Add a local project", el("form", { onsubmit: async (event) => {
     event.preventDefault();
-    try { await post("/api/projects/add", { path: typed }); typed = wrong = input.value = ""; toast("Added."); await look(); } catch (error) { said.textContent = wrong = error.message; }
-  };
-  return section("more", "Add a project", null, el("form", { class: "adder", onsubmit: add }, input, el("button", { class: "button" }, "Add")), said,
-    el("p", { class: "sub" }, "The path of a repository on this machine. The dashboard runs the check scripts of the projects you add, and of their worktrees."));
+    try { await post("/api/projects/add", { path: input.value }); over.close(); toast("Added."); await look(); } catch (error) { wrong.textContent = error.message; }
+  } }, el("div", { class: "entry" }, el("label", { for: "path" }, "Repository path"), input, wrong),
+  el("p", { class: "lede" }, "Only add repositories you trust. Poise runs check scripts from the project and its worktrees."),
+  el("div", { class: "actions end" }, el("button", { type: "button", class: "button", onclick: () => over.close() }, "Cancel"), el("button", { class: "button main" }, "Add project"))));
+  input.focus();
 }

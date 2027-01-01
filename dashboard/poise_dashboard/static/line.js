@@ -87,3 +87,21 @@ function upright(quality, width) {
     el("path", { d: `M${x} 8V${height - 10}`, class: "spine" }), all.map((arc) => drawn(arc, path(arc))),
     layers.map((layer, n) => stop(quality, layer, x, y(n), el("text", { x: x + 62, y: y(n) + 1, class: "name" }, layer.name), el("text", { x: x + 62, y: y(n) + 18, class: "sub" }, under(quality, layer))))));
 }
+
+/** The layers as boxes in their order, with an arrow for every import that breaks it. */
+export function layerBoxes(quality) {
+  const host = el("div", { class: "boxes", tabIndex: 0, role: "group", "aria-label": label(quality) }), { layers } = quality, wrong = arcs(quality).filter((arc) => !arc.allowed);
+  const draw = () => {
+    const width = host.clientWidth;
+    if (!width || host.dataset.width === String(width)) return;
+    host.dataset.width = String(width);
+    const step = Math.max(72, Math.min(132, layers.length > 1 ? (width - 76) / (layers.length - 1) : 0)), box = Math.min(76, step - 5), full = (layers.length - 1) * step + box;
+    const high = Math.max(0, ...wrong.map((arc) => Math.abs(arc.a - arc.b) * 14 + 22)), x = (n) => n * step + box / 2, fit = (name) => (name.length * 7.4 > box ? `${name.slice(0, Math.floor(box / 7.4) - 1)}…` : name);
+    host.replaceChildren(el("svg", { width: full, height: high + 50, viewBox: `0 0 ${full} ${high + 50}`, "aria-hidden": "true" },
+      wrong.map((arc) => { const from = x(arc.a), to = x(arc.b), h = (Math.abs(arc.a - arc.b) * 14 + 20) * 4 / 3; return el("g", {}, el("title", {}, said(arc)), el("path", { class: "breach", d: `M${from} ${high - 2}C${from} ${high - h} ${to} ${high - h} ${to} ${high - 2}M${to - 5} ${high - 8}L${to} ${high - 1}L${to + 5} ${high - 8}` })); }),
+      layers.map((layer, n) => el("g", {}, el("title", {}, layer.name), el("path", { class: "layer", d: `M${n * step + 7} ${high}h${box - 14}a7 7 0 0 1 7 7v34a7 7 0 0 1 -7 7h${14 - box}a7 7 0 0 1 -7 -7v-34a7 7 0 0 1 7 -7z` }),
+        el("text", { x: x(n), y: high + 20, "text-anchor": "middle", class: "name" }, fit(layer.name)), el("text", { x: x(n), y: high + 38, "text-anchor": "middle", class: "sub" }, plural(layer.files, "file"))))));
+  };
+  new ResizeObserver(draw).observe(host);
+  return host;
+}
