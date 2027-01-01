@@ -2,15 +2,15 @@
 
 import { el, icon } from "./dom.js";
 import { here } from "./api.js";
-import { branchOf, groupOf, href, search, worktreesOf } from "./model.js";
+import { branchOf, groupOf, href, lifeOf, search, worktreesOf } from "./model.js";
 
-const PAGES = [["Overview", "#/"], ["Docs", "#/docs"], ["Map of the docs", "#/docs?view=map"], ["Plans", "#/plans"], ["Decisions from all plans", "#/plans?view=decisions"], ["Quality", "#/quality"], ["Settings", "#/settings"]];
+const PAGES = [["Overview", "#/"], ["Specs", "#/specs"], ["Decisions", "#/decisions"], ["Plans", "#/plans"], ["Docs", "#/docs"], ["Quality", "#/quality"], ["Settings", "#/settings"]];
 
 export function openPalette(repo, projects) {
   if (document.querySelector("dialog.palette")) return;
   let found = [], chosen = 0;
   const list = el("ul", { role: "listbox", id: "found", "aria-label": "Results" });
-  const input = el("input", { type: "search", placeholder: repo ? "Search docs, plans and headings" : "Find a project or a worktree", "aria-label": "Search", role: "combobox", "aria-controls": "found", "aria-expanded": "true", autocomplete: "off", spellcheck: false,
+  const input = el("input", { type: "search", placeholder: repo ? "Search specs, decisions, plans and docs" : "Find a project or a worktree", "aria-label": "Search", role: "combobox", "aria-controls": "found", "aria-expanded": "true", autocomplete: "off", spellcheck: false,
     oninput: () => { chosen = 0; draw(); } });
   const dialog = el("dialog", { class: "palette", "aria-label": "Search", onclose: () => dialog.remove(), onclick: (event) => { if (event.target === dialog) dialog.close(); } },
     el("div", { class: "field" }, icon("search"), input), list);
@@ -22,7 +22,7 @@ export function openPalette(repo, projects) {
   function draw() {
     const query = input.value.trim();
     const pages = !repo ? [] : [...PAGES, ...(worktreesOf(projects, here).length > 1 ? [["Plans in all worktrees", "#/plans?view=all"]] : [])].filter(([name]) => !query || name.toLowerCase().includes(query.toLowerCase())).map(([title, to]) => ({ title, to, text: "", group: "Page" }));
-    const docs = !repo ? [] : search(repo, query).map((hit) => ({ title: hit.title, text: hit.text, group: groupOf(hit.doc).replace(/s$/, ""), to: href(repo, hit.doc.path, hit.at) }));
+    const docs = !repo ? [] : search(repo, query).map((hit) => ({ title: hit.title, text: hit.text, group: `${groupOf(hit.doc).replace(/s$/, "")}${hit.doc.standing === "deprecated" ? `, ${lifeOf(hit.doc).label.toLowerCase()}` : ""}`, to: href(repo, hit.doc.path, hit.at) }));
     found = query ? [...docs, ...pages, ...places.filter((item) => fits(item, query))] : repo ? pages : places;
     chosen = Math.min(chosen, Math.max(0, found.length - 1));
     list.replaceChildren(...(found.length ? found.map((item, n) => el("li", { role: "option", id: `found-${n}`, "aria-selected": String(n === chosen),

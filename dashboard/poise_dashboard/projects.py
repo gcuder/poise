@@ -170,7 +170,8 @@ class Checkout:
         except harness.Failed as error:
             return {"problem": str(error)}
         copies = self.copies([plan["slug"] for plan in said["plans"]], touched)
-        return {**said, "plans": [plan for plan in said["plans"] if plan["slug"] not in copies]}
+        changed = (git(self.path, "log", "-1", "--format=%cI") or "").strip()
+        return {**said, "changed": changed, "plans": [plan for plan in said["plans"] if plan["slug"] not in copies]}
 
     def describe(self, pool: ThreadPoolExecutor) -> tuple[dict, Future | None]:
         """What the list of projects says about it. Read again in the background when something changed."""
@@ -180,7 +181,7 @@ class Checkout:
         if self.harness and self._read_at != stamp and not self._reading:
             self._read_at, self._reading = stamp, pool.submit(self._read)
         known = self._known if self.harness else {}
-        return {"name": "", "description": "", "problem": "", "plans": [], "finished": [], **known,
+        return {"name": "", "description": "", "problem": "", "changed": "", "documents": {}, "plans": [], "finished": [], **known,
                 "id": self.id, "path": str(self.path), "folder": self.path.name, "branch": self.branch or self.head[:7], "main": self.main is self,
                 "harness": self.harness, "stamp": stamp, "reading": self.harness and not known, "behind": self._reading is not None}, self._reading
 
@@ -285,9 +286,6 @@ class Projects:
             if checkout.id == wanted:
                 return checkout
         raise harness.Failed("This worktree is no longer there, or its project was taken off the list.", 404)
-
-    def at(self, path: Path) -> Checkout | None:
-        return next((checkout for checkout in self.checkouts() if checkout.path == path), None)
 
     def describe(self, wait: float = 0) -> list[dict]:
         """Every project with its checkouts. What is not read after `wait` seconds says so."""

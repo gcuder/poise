@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-OKF v0.2 conformance check for {{REPO_NAME}}'s docs/ bundle.
+OKF v0.3 conformance check for {{REPO_NAME}}'s docs/ bundle.
 
 Advisory: exits 0 unless --fail-on-any is passed. Every finding ends in a
 REMEDIATION line so an agent can fix it in the same turn.
@@ -9,7 +9,9 @@ Checks:
   - every non-reserved .md has a parseable frontmatter block with `type`
   - legacy (pre-OKF) poise docs → points at the poise upgrade
   - `status` is draft | stable | deprecated when present
-  - index.md carries no frontmatter (root may carry only okf_version)
+  - a decision's old `decision_status` does not contradict its `status`
+  - `superseded_by` names a document that exists, on a deprecated one
+  - index.md carries no frontmatter (the root's describes the bundle)
   - index.md listings match the files on disk
   - log.md date headings are ISO YYYY-MM-DD
   - concepts past `stale_after`
@@ -88,9 +90,9 @@ def conformance_findings(docs: Path | None = None) -> list[str]:
         if status and status not in _okf.STATUSES:
             findings.append(
                 f"OKF_BAD_STATUS: {_rel(path)} — status {status!r}. "
-                "REMEDIATION: use draft, stable or deprecated; put other states "
-                "in a separate key (e.g. decision_status)."
+                "REMEDIATION: use draft, stable or deprecated."
             )
+        findings.extend(_lifecycle_findings(path, meta))
     for path in _okf.iter_markdown(docs):
         if path.name == "index.md":
             findings.extend(_index_frontmatter_findings(path, path.parent == docs))
@@ -99,15 +101,41 @@ def conformance_findings(docs: Path | None = None) -> list[str]:
     return findings
 
 
+def _lifecycle_findings(path: Path, meta: dict) -> list[str]:
+    out: list[str] = []
+    status = str(meta.get("status") or "stable")
+    said = str(meta.get("decision_status") or "").strip().lower()
+    wanted = _okf.DECISION_STATUS.get(said)
+    if wanted and wanted != status:
+        out.append(
+            f"OKF_DECISION_STATUS: {_rel(path)} — decision_status is {said}, but status is {status}. "
+            f"REMEDIATION: set `status: {wanted}` and remove `decision_status`"
+            + (", and name the decision that replaces it in `superseded_by`." if wanted == "deprecated" else ".")
+        )
+    target = meta.get("superseded_by")
+    if isinstance(target, str) and target:
+        if not _okf.resolve(path, target).is_file():
+            out.append(
+                f"OKF_SUPERSEDED_BY: {_rel(path)} — superseded_by names {target}, which does not exist. "
+                "REMEDIATION: write the path from this file's folder, or from docs/ with a leading `/`."
+            )
+        if "deprecated" not in (status, wanted):
+            out.append(
+                f"OKF_SUPERSEDED_BY: {_rel(path)} — superseded_by is set, but status is {status}. "
+                "REMEDIATION: set `status: deprecated`, or remove `superseded_by`."
+            )
+    return out
+
+
 def _index_frontmatter_findings(path: Path, is_root: bool) -> list[str]:
     meta, _ = _okf.read(path)
     if meta is None:
         return []
-    if is_root and set(meta) <= {"okf_version"}:
+    if is_root:
         return []
     return [
         f"OKF_INDEX_FRONTMATTER: {_rel(path)} — index.md must not carry "
-        "frontmatter (only the bundle root may set okf_version). "
+        "frontmatter (only docs/index.md may, for the whole bundle). "
         "REMEDIATION: move these fields into a concept file."
     ]
 
@@ -201,8 +229,8 @@ def _expected_index(index: Path, is_root: bool) -> str:
         intro = current.split(_okf.LISTING_MARKER, 1)[0].rstrip() + "\n\n"
     elif is_root:
         intro = (f'---\nokf_version: "{_okf.OKF_VERSION}"\n---\n\n# Knowledge base\n\n'
-                 "This directory is an OKF v0.2 bundle "
-                 "(https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/main/okf/SPEC.md).\n\n")
+                 "This directory is an OKF v0.3 bundle "
+                 "(https://github.com/open-knowledge-format/open-knowledge-format/blob/main/SPEC.md).\n\n")
     else:
         intro = f"# {index.parent.name}\n\n"
     return intro + _okf.LISTING_MARKER + "\n\n" + render_listing(index.parent, is_root)

@@ -22,6 +22,8 @@ export function el(name, props = {}, ...children) {
 const PATHS = {
   overview: "M3 12h5M16 12h5M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8",
   docs: "M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6",
+  specs: "M5 4h14v16H5zM8.5 9l1.3 1.3L12 8M14 9.3h2.5M8.5 15l1.3 1.3L12 14M14 15.3h2.5",
+  decisions: "M12 21V11M12 11L6 4M12 11l6-7M6 4v4M6 4h4M18 4v4M18 4h-4",
   plans: "M4 6l1.5 1.5L8 5M4 12.5L5.500 14 8 11.500M4 19l1.500 1.500L8 18M12 6.500h8M12 13h8M12 19.500h8",
   quality: "M12 3l7 3v5c0 5-3 8-7 10-4-2-7-5-7-10V6zM9 12l2 2 4-4",
   settings: "M4 7h9M17 7h3M4 17h3M11 17h9M15 5a2 2 0 1 0 0 4 2 2 0 0 0 0-4M9 15a2 2 0 1 0 0 4 2 2 0 0 0 0-4",
@@ -31,7 +33,7 @@ const PATHS = {
   up: "M12 19V5M6 11l6-6 6 6",
   down: "M12 5v14M6 13l6 6 6-6",
   plus: "M12 5v14M5 12h14",
-  choose: "M8 10l4-4 4 4M8 14l4 4 4-4",
+  back: "M14 6l-6 6 6 6",
   copy: "M9 9h11v11H9zM15 9V4H4v11h5",
   out: "M8 6h10v10M18 6L6 18",
 };
@@ -57,11 +59,11 @@ export function when(value, now = Date.now()) {
 }
 export const time = (value) => el("time", { dateTime: value, title: date(value) }, when(value));
 
-/** `human:mara@example.com` → "mara@example.com", `process:nightly` → "nightly (automatic)". */
+/** `human:mara@example.com` → "mara@example.com", `process:nightly` → "nightly (automatic)", `claude-code/2.1` → "claude-code". */
 export function actor(by) {
   if (by.startsWith("human:")) return by.slice(6);
   if (by.startsWith("process:")) return `${by.slice(8)} (automatic)`;
-  return by || "unknown";
+  return by.split("/")[0] || "unknown";
 }
 
 let fading;

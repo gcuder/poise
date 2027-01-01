@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """
-Shared OKF (Open Knowledge Format v0.2) helpers for {{REPO_NAME}}.
+Shared OKF (Open Knowledge Format v0.3) helpers for {{REPO_NAME}}.
 
 docs/ is an OKF bundle: every non-reserved .md file starts with a YAML
 frontmatter block carrying at least `type`. Spec:
-https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/main/okf/SPEC.md
+https://github.com/open-knowledge-format/open-knowledge-format/blob/main/SPEC.md
 
 Imported by check_okf.py, archive_plans.py, capture_plan.py, poise's migrate_okf.py,
 gc_static.py and _plans.py so every caller reads and writes frontmatter the
@@ -24,11 +24,17 @@ import re
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import unquote
 
-OKF_VERSION = "0.2"
+OKF_VERSION = "0.3"
 RESERVED = {"index.md", "log.md"}
 LISTING_MARKER = "<!-- okf:listing -->"
 STATUSES = {"draft", "stable", "deprecated"}
+# poise 2.2 and older kept a decision's state in a key of its own, `decision_status`.
+# What each value is in OKF's `status`:
+DECISION_STATUS = {"proposed": "draft", "draft": "draft", "accepted": "stable", "rejected": "deprecated",
+                   "superseded": "deprecated", "deprecated": "deprecated"}
+SUCCESSOR = re.compile(r"^[>\s*_]*(?:superseded|replaced) by:?[\s*_]+\[[^\]]*\]\(<?([^)#\s>]+\.md)", re.IGNORECASE | re.MULTILINE)
 
 # Path prefix (relative to docs/) → concept type. First match wins.
 TYPE_BY_PATH: list[tuple[str, str]] = [
@@ -339,8 +345,9 @@ def from_legacy(text: str, rel: str) -> tuple[dict, str]:
         if legacy.get("Completed"):
             meta["completed_at"] = to_iso(legacy["Completed"])
     elif kind == "Decision" and status:
-        meta["decision_status"] = status
-        meta["status"] = "deprecated" if status == "superseded" else "stable"
+        meta["status"] = DECISION_STATUS.get(status.split()[0], "stable")
+        if meta["status"] == "deprecated" and successor_in(body):
+            meta["superseded_by"] = successor_in(body)
 
     created = legacy.get("Created") or legacy.get("Date")
     meta["generated"] = {"by": "process:poise-migrate", "at": to_iso(created) if created else ""}
@@ -370,18 +377,34 @@ def git_user_email() -> str | None:
 
 # ── trust and lifecycle ──────────────────────────────────────────────────
 
+def successor_in(body: str) -> str | None:
+    """The document a line such as `> Superseded by [ADR 7](0007-x.md)` links to."""
+    found = SUCCESSOR.search(body)
+    return found.group(1) if found and ":" not in found.group(1) else None
+
+
+def resolve(path: Path, target: str) -> Path:
+    """The file a link or path field of `path` means (OKF §6): from the bundle
+    root with a leading `/`, otherwise from the directory of the file."""
+    target = unquote(target.split("#", 1)[0])
+    base = docs_dir() if target.startswith("/") else path.parent
+    return (base / target.lstrip("/")).resolve()
+
+
 def verified_events(meta: dict) -> list[dict]:
-    """`verified` as a list; a bare mapping is a one-element list (OKF §3)."""
+    """`verified` as a list; a bare mapping is a one-element list (OKF §5.2).
+    An event without `by` or `at` does not count."""
     raw = meta.get("verified")
-    if isinstance(raw, dict):
-        return [raw]
-    if isinstance(raw, list):
-        return [e for e in raw if isinstance(e, dict)]
-    return []
+    events = [raw] if isinstance(raw, dict) else raw if isinstance(raw, list) else []
+    return [e for e in events if isinstance(e, dict) and e.get("by") and e.get("at")]
 
 
 def trust_tier(meta: dict) -> str:
-    events = verified_events(meta)
+    """From the checks that are not older than the text (OKF §5.3): who reads a
+    document that changed since does not read what was confirmed."""
+    generated = meta.get("generated")
+    changed = generated.get("at") if isinstance(generated, dict) else None
+    events = [e for e in verified_events(meta) if not changed or _not_before(e["at"], changed)]
     if not events:
         return "unverified"
     if any(str(e.get("by", "")).startswith("human:") for e in events):
@@ -389,9 +412,17 @@ def trust_tier(meta: dict) -> str:
     return "machine-confirmed"
 
 
+def _not_before(at: object, other: object) -> bool:
+    at, other = parse_time(at), parse_time(other)
+    return bool(at and other and at >= other)
+
+
 def is_stale(meta: dict, now: datetime | None = None) -> bool:
-    deadline = parse_time(meta.get("stale_after"))
-    return bool(deadline and (now or datetime.now(timezone.utc)) >= deadline)
+    """A date that cannot be read counts as passed: nobody can tell that it has not (OKF §5.5)."""
+    if not meta.get("stale_after"):
+        return False
+    deadline = parse_time(meta["stale_after"])
+    return deadline is None or (now or datetime.now(timezone.utc)) >= deadline
 
 
 def update_file(path: Path, **changes: object) -> bool:

@@ -66,7 +66,7 @@ adapters read it. Nothing repo-specific is written into a script or a hook.
 this file instead of regenerating from scratch.
 
 **Docs format.** By default everything under `docs/` is an
-[OKF v0.2](https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/main/okf/SPEC.md)
+[OKF v0.3](https://github.com/open-knowledge-format/open-knowledge-format/blob/main/SPEC.md)
 bundle: each `.md` file except `index.md` / `log.md` starts with YAML
 frontmatter carrying at least `type`, plus `title`, a one-line `description`,
 `tags`, and `generated: {by, at}`. The script fills the version and timestamps.
@@ -390,8 +390,10 @@ comments next to them:
 Then write what no template covers:
 
 - **docs/decisions/NNN-slug.md** — one ADR per forbidden package or significant
-  constraint, from `templates/core/docs/decisions/ADR-template.md`. Pick one
-  `decision_status` (`accepted` for constraints already in the code).
+  constraint, from `templates/core/docs/decisions/ADR-template.md`. `status` is
+  `draft` for a proposal and `stable` for what is in force, such as constraints
+  already in the code. A replaced one gets `status: deprecated` and
+  `superseded_by: <path of the new one>`.
 - **docs/references/<slug>.md** — one per entry in `REFERENCES_SEED`, with
   frontmatter `type: Reference`, `title`, `description`, `tags`,
   `resource: <url>`, `generated`, and a few links.
@@ -601,11 +603,13 @@ changes nothing the second time.
    rules sections to match `poise.json`, add the `docs/index.md` row to
    **Start here** if missing, and the sentence that rules live in `poise.json`.
    Keep it under 100 lines.
-5. **Migrate docs** (harnesses older than 1.1 only). Run
+5. **Migrate docs** (when `docs/index.md` is missing or has an `okf_version`
+   below 0.3). Run
    `python3 <skill>/scripts/migrate_okf.py --repo <repo>` (dry run) and show the
    user the diff summary and any `UNCLASSIFIED` / `SKIP` lines. After they
    confirm, add `--apply`. The migration is idempotent, keeps bodies
-   byte-for-byte apart from the moved `**Status**`-style lines, renames
+   byte-for-byte apart from the moved `**Status**`-style lines, moves
+   `decision_status` into `status` and `superseded_by`, renames
    `README.md` → `index.md` with `git mv`, and creates `docs/index.md` and
    `docs/exec-plans/log.md`. Then give each `UNCLASSIFIED` file a `type`, and
    add `tags` to every migrated doc as described under **Tags**.
