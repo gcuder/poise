@@ -3,8 +3,9 @@
 Post-edit checks for {{REPO_NAME}}.
 
 One runner for every agent. Right after an agent edits a file it runs, in
-order: the `checks` from poise.json (formatter, linter), the boundary linter
-and the style linter. It prints only what needs fixing.
+order: the `checks` from poise.json (formatter, linter), the boundary linter,
+the style linter and, if switched on, slop-guard. It prints only what needs
+fixing.
 
   post_edit.py FILE...     findings on stdout, exit 1
   post_edit.py --hook      hook JSON on stdin (`tool_input.file_path`, or an
@@ -12,7 +13,8 @@ and the style linter. It prints only what needs fixing.
                            which Claude Code and Codex show to the model
 
 The edit has already happened: a non-zero exit reports, it does not undo.
-Files under docs/, outside the repo, or deleted are skipped.
+Files under docs/, outside the repo, or deleted are skipped, and so are the
+harness's own files: poise manages them, and they are not this project's to fix.
 
 Silence with POISE_CHECKS=0.
 """
@@ -29,6 +31,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _config  # noqa: E402
 import _source  # noqa: E402
 import check_architecture  # noqa: E402
+import check_slop  # noqa: E402
 import check_style  # noqa: E402
 
 CONFIG = _config.load()
@@ -73,13 +76,17 @@ def findings(path: Path) -> list[str]:
 
 
 def report(files: list[Path]) -> str:
+    files = [path for path in dict.fromkeys(files)
+             if path.is_file() and "docs" not in _source.rel(path).parts[:1] and not _source.is_harness(path)]
+    # A formatter may rewrite a file, so slop-guard reads them all afterwards, in one run.
+    found = {path: findings(path) for path in files}
+    slop = check_slop.check_files(files)
     sections: list[str] = []
-    for path in dict.fromkeys(files):
-        if not path.is_file() or "docs" in _source.rel(path).parts[:1]:
-            continue
-        found = findings(path)
-        if found:
-            sections.append(f"POISE POST-WRITE CHECKS — {_source.rel(path)}\n\n" + "\n\n".join(found))
+    for path in files:
+        every = found[path] + [v.rstrip() for v in slop.get(path, [])]
+        if every:
+            sections.append(f"POISE POST-WRITE CHECKS — {_source.rel(path)}\n\n" + "\n\n".join(every))
+    sections += slop.get(None, [])
     if not sections:
         return ""
     text = "\n\n".join(sections) + "\n\nFix these before writing more code. Each violation names its REMEDIATION."

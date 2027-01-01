@@ -2,7 +2,7 @@
 # Managed by poise: `poise.py upgrade` rewrites this file. Put your own targets
 # in the Makefile, which includes this one. Rules live in poise.json.
 
-.PHONY: check-arch check-style check gc plan check-docs docs-index
+.PHONY: check-arch check-style check-slop check gc plan check-docs docs-index
 
 # Boundary linter — every violation includes a remediation instruction
 check-arch:
@@ -12,8 +12,14 @@ check-arch:
 check-style:
 	python3 scripts/check_style.py{{STRUCTURAL_STYLE_TEST_LINE}}
 
-# Full mechanical check — boundaries + style. CI should target this.
-check: check-arch check-style
+# slop-guard (low-evidence code, code smells). Off until `slop_guard.groups`
+# in poise.json names a group; `python3 scripts/check_slop.py --count` shows
+# what each group would report.
+check-slop:
+	python3 scripts/check_slop.py
+
+# Full mechanical check — boundaries, style and slop-guard. CI should target this.
+check: check-arch check-style check-slop
 
 # Doc-gardening sweep. Read-only and always exits 0; then run /sync-docs in
 # your agent for the parts that need judgment.

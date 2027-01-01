@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+"""
+slop-guard for {{REPO_NAME}}: rules against code that proves less than it could.
+
+A parameter typed `Any`, a cast nothing checked, an exception swallowed in
+silence, a method too long to follow, the same block copied twice. Each
+finding says what the code fails to prove and what to do instead.
+
+Off until `slop_guard.groups` in poise.json names a group:
+
+  "slop_guard": {
+    "groups":  ["evidence", "correctness", "security"],
+    "ignore":  ["no-runtime-isinstance"],                       # rules left out
+    "options": {"no-long-parameter-list": {"max_parameters": 5}},
+    "tests":   false                                            # also check test files
+  }
+
+Python files are checked by scripts/slop_guard/ with `ast`, in this process.
+TypeScript and JavaScript files are checked by the Oxlint plugin in
+scripts/slop_guard/oxlint/, run by this project's own oxlint with a config
+made for that run: your lint configuration is neither read nor changed.
+poise's `upgrade` writes both when the groups are switched on.
+
+  check_slop.py              every source file; exit 1 on a finding
+  check_slop.py FILE...      these files
+  check_slop.py --count      findings per group and rule, for every group,
+                             whatever poise.json selects; always exit 0
+  check_slop.py --rules      every rule, by group and language
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _config  # noqa: E402
+import _source  # noqa: E402
+
+try:
+    from slop_guard import runner  # noqa: E402
+except ImportError:  # the rules are written by `upgrade` once the groups are switched on
+    runner = None
+
+CONFIG = _config.load()
+GIVEN = CONFIG["slop_guard"] if isinstance(CONFIG.get("slop_guard"), dict) else {}
+SETTINGS = runner.Settings.read(GIVEN) if runner else None
+ON = bool(GIVEN.get("groups"))
+TESTS = GIVEN.get("tests") is True
+SOURCE_EXTENSIONS = set(CONFIG["style"]["source_extensions"])
+MISSING = ("POISE: slop-guard is switched on in poise.json, but its rules are not in scripts/slop_guard/.\n"
+           "  REMEDIATION: run poise's upgrade (say \"upgrade harness\", or `poise upgrade`). "
+           "See docs/conventions.md#slop-guard.")
+_said: set[str] = set()
+
+
+def extensions() -> set[str]:
+    """The endings these rules read, among the ones this project calls source."""
+    return (runner.PYTHON_EXTENSIONS | runner.OXLINT_EXTENSIONS) & SOURCE_EXTENSIONS if runner else set()
+
+
+def in_scope(path: Path) -> bool:
+    """A file these rules read: source in a language they know, and tests only if asked for."""
+    if not TESTS:
+        return _source.is_checked(path, extensions())
+    path = _source.rel(path)
+    return path.suffix in extensions() and not any(part in _source.SKIP_DIRS for part in path.parts)
+
+
+def source_files() -> list[Path]:
+    if not TESTS:
+        return _source.walk(extensions())
+    found: list[Path] = []
+    for directory, subdirs, names in os.walk(_source.REPO_ROOT):
+        subdirs[:] = [d for d in subdirs if d not in _source.SKIP_DIRS]
+        found += [Path(directory) / name for name in names if Path(name).suffix in extensions()]
+    return sorted(found)
+
+
+def _split(message: str) -> tuple[str, str]:
+    """What is wrong, and what to do: the rules write both into one message, in that order."""
+    quoted = False
+    for at, char in enumerate(message):
+        if char == "`":
+            quoted = not quoted
+        elif char == "." and not quoted and message[at + 1:at + 2] == " " and message[at + 2:at + 3].isupper():
+            return message[:at + 1], message[at + 2:]
+    return message, "See docs/conventions.md#slop-guard."
+
+
+def render(finding) -> str:
+    wrong, fix = _split(finding.message)
+    return (f"SLOP VIOLATION {_source.rel(finding.path)}:{finding.line}\n"
+            f"  {finding.rule}: {wrong}\n"
+            f"  REMEDIATION: {fix}\n")
+
+
+def findings(files: list[Path], settings) -> tuple[list, list[str], list[str]]:
+    """Findings in these files, what stopped a check from running, and the files left unread."""
+    python = [f for f in files if f.suffix in runner.PYTHON_EXTENSIONS]
+    oxlint = [f for f in files if f.suffix in runner.OXLINT_EXTENSIONS]
+    found, unread = runner.check_python(python, settings)
+    skipped = [f"POISE: slop-guard could not read {_source.rel(path)} with Python "
+               f"{sys.version_info[0]}.{sys.version_info[1]} ({reason}); it was not checked."
+               for path, reason in unread]
+    more, problem = runner.check_oxlint(oxlint, settings, _source.REPO_ROOT,
+                                        timeout=float(CONFIG["check_timeout_seconds"]))
+    blocked = []
+    if problem:
+        fix = ("install `oxlint` and `@oxlint/plugins` as development dependencies with this project's package "
+               "manager." if "not installed" in problem else
+               "make sure `@oxlint/plugins` is installed next to `oxlint`, then run "
+               "`python3 scripts/check_slop.py` to see it again.")
+        blocked.append(f"POISE: slop-guard did not check {len(oxlint)} TypeScript / JavaScript file(s): {problem}.\n"
+                       f"  REMEDIATION: {fix[0].upper()}{fix[1:]} See docs/conventions.md#slop-guard.")
+    return [*found, *more], blocked, skipped
+
+
+def _once(notes: list[str]) -> list[str]:
+    """Said once per run, so a missing linter does not repeat for every file."""
+    fresh = [note for note in notes if note not in _said]
+    _said.update(fresh)
+    return fresh
+
+
+def is_checked(path: Path) -> bool:
+    return ON and (in_scope(path) if runner else path.suffix in SOURCE_EXTENSIONS and not _source.is_harness(path))
+
+
+def check_files(files: list[Path]) -> dict[Path | None, list[str]]:
+    """For post_edit.py: the violations in each of these files, and under None what kept a check from running."""
+    files = [f for f in files if is_checked(f)]
+    if not files:
+        return {}
+    if runner is None:
+        return {None: _once([MISSING])}
+    found, blocked, _ = findings(files, SETTINGS)
+    by_file: dict[Path | None, list[str]] = {None: _once(blocked)}
+    for finding in found:
+        by_file.setdefault(finding.path, []).append(render(finding))
+    return by_file
+
+
+def count() -> int:
+    """Findings per group and rule with every group on: what switching a group on would report."""
+    files = source_files()
+    found, blocked, skipped = findings(files, runner.everything(SETTINGS))
+    print(runner.count_report(found, len(files), SETTINGS.groups))
+    for note in [*blocked, *skipped]:
+        print(f"\n{note}")
+    return 0
+
+
+def main() -> int:
+    if _config.problem():
+        print(_config.problem())
+        return 1
+    flags = {arg for arg in sys.argv[1:] if arg.startswith("--")}
+    named = [Path(arg).resolve() for arg in sys.argv[1:] if not arg.startswith("--")]
+    if runner is None:
+        if ON:
+            print(MISSING)
+            return 1
+        print("slop-guard is off: `slop_guard.groups` in poise.json is empty.")
+        return 0
+    if "--rules" in flags:
+        print(runner.rules_report(SETTINGS.groups))
+        return 0
+    if "--count" in flags:
+        return count()
+    wrong = runner.problems(GIVEN)
+    if wrong:
+        print("POISE: `slop_guard` in poise.json needs fixing:\n" + "\n".join(f"  - {line}" for line in wrong))
+        return 1
+    if not ON:
+        print("slop-guard is off: `slop_guard.groups` in poise.json is empty.")
+        return 0
+    files = [f for f in named if is_checked(f)] if named else source_files()
+    found, blocked, skipped = findings(files, SETTINGS)
+    if found:
+        print("=" * 60)
+        print("SLOP-GUARD VIOLATIONS")
+        print("=" * 60)
+        for finding in found:
+            print(render(finding))
+        print(f"{len(found)} violation(s).")
+    for note in [*blocked, *skipped]:
+        print(note)
+    if found or blocked:
+        return 1
+    if not named:
+        print(f"✓ slop-guard: {len(files)} files checked, 0 violations ({', '.join(SETTINGS.groups)}).")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { request } from 'node:http';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { repo, generate, skill } from './fixtures.mjs';
+import { repo, generate, skill, configure, poiseCli } from './fixtures.mjs';
 import { inline, parse } from '../dashboard/poise_dashboard/static/markdown.js';
 import { choices, criteria, decided, href, join as joinWords, lifeOf, listed, nameOf, newest, numberOf, ordered, partsOf, register, relations, resolve, split, story, toCheck } from '../dashboard/poise_dashboard/static/model.js';
 
@@ -149,6 +149,17 @@ test('dashboard: documents, plans and findings are what the harness reports', as
   assert.deepEqual(checks.imports.map(({ from, to, allowed }) => [from, to, allowed]), [['db', 'api', false], ['services', 'db', true]]);
   assert.deepEqual(checks.style.violations.map((item) => item.path), ['app/db/models.py']);
   assert.ok(checks.docs.flatMap((group) => group.findings).some((item) => item.code === 'BROKEN_LINK' && item.path === 'docs/references/broken.md'));
+
+  // slop-guard is off until a group is named; then its findings are listed with the others.
+  assert.deepEqual(checks.slop, { on: false, groups: [], files: 0, violations: [], notes: [] });
+  await w.put('app/services/load.py', 'from typing import Any\n\n\ndef load(payload: Any) -> int:\n    return 1\n');
+  await configure(w.root, (c) => { c.slop_guard = { groups: ['evidence'], ignore: [], options: {} }; });
+  assert.match((await call('api/quality')).json.slop.notes[0], /^Its rules are not in scripts\/slop_guard\/ yet/);
+  assert.equal(poiseCli(w.root, 'upgrade').status, 0);
+  const slop = (await call('api/quality')).json.slop;
+  assert.deepEqual([slop.on, slop.groups, slop.notes], [true, ['evidence'], []]);
+  assert.deepEqual(slop.violations.map(({ path, line, text }) => [path, line, text]), [['app/services/load.py', 4, '`no-any-parameters`: Parameter `payload` leaves input unparsed.']]);
+  assert.match(slop.violations[0].fix, /^Accept a named domain type/);
 });
 
 test('dashboard: a setting is checked, compared, and saved only if the file is still the same', async (t) => {
@@ -191,7 +202,10 @@ test('dashboard: what the settings page accepts, poise accepts', async (t) => {
   const good = await w.config();
   const cases = [{}, { agents: ['nobody'] }, { layers: 'db' }, { layers: [1] }, { layers: ['api'] }, { restricted_packages: [{ package: 'x' }] },
     { forbidden_packages: [{ package: 'x' }] }, { style: { ...good.style, banned_logging: [{ pattern: '(' }] } },
-    { plan_gate: { ...good.plan_gate, review: 'yes' } }, { checks: [{ command: 'ruff' }] }].map((change) => ({ ...good, ...change }));
+    { plan_gate: { ...good.plan_gate, review: 'yes' } }, { checks: [{ command: 'ruff' }] },
+    { slop_guard: 'on' }, { slop_guard: { groups: ['nonsense'] } }, { slop_guard: { groups: 'evidence' } },
+    { slop_guard: { groups: [], ignore: 'no-bare-except' } }, { slop_guard: { groups: [], options: { 'no-long-method': 30 } } },
+    { slop_guard: { groups: ['smells'], tests: 'yes' } }].map((change) => ({ ...good, ...change }));
   const script = `import json, sys
 sys.path[:0] = [${JSON.stringify(join(skill, 'scripts'))}]
 import poise

@@ -15,7 +15,7 @@ export function quality({ repo, quality: found, problem, checked, check }, part)
   const again = el("button", { type: "button", class: "text", onclick: async () => { again.disabled = true; try { await check(); } catch { again.disabled = false; } } }, "Check again");
   if (!found) return { title: "Quality", node: el("div", { class: "page" }, heading("Quality"), el("p", { class: "lede" }, problem ? [`The checks could not run. ${problem} `, again] : "Checking the code…")) };
 
-  const { boundaries, style, largest } = found, docs = docFindings(found), code = findings(found), due = docs.filter((item) => item.code === "OKF_STALE" && find(repo, item.path)), other = docs.filter((item) => !due.includes(item));
+  const { boundaries, style, largest } = found, slop = found.slop ?? { on: false, groups: [], files: 0, violations: [], notes: [] }, docs = docFindings(found), code = findings(found), due = docs.filter((item) => item.code === "OKF_STALE" && find(repo, item.path)), other = docs.filter((item) => !due.includes(item));
   const known = find(repo, "docs/quality.md"), noted = known ? register(known.body) : [], names = noted.map((item, n) => (n ? item.title.replace(/^[A-Z](?=[a-z])/, (letter) => letter.toLowerCase()) : item.title));
   if (part === "size") return { title: "Largest files", crumbs: back.crumbs("Largest files"), action: back.action(), node: el("div", { class: "page" }, heading("Largest files"), el("p", { class: "lede" }, `The limit is ${plural(style.max_file_lines, "line")}.`), sizes(largest, style.max_file_lines)) };
   if (part === "known") return { title: "Known issues", crumbs: back.crumbs("Known issues"), action: back.action(), node: el("div", { class: "page" }, heading("Known issues"),
@@ -29,6 +29,10 @@ export function quality({ repo, quality: found, problem, checked, check }, part)
       boundaries.violations.length ? rows(boundaries.violations.map((item) => finding(item, context, "triangle-alert"))) : found.layers.length ? passed("Every import is allowed.") : el("p", { class: "lede" }, "No layers are set, so the order of imports is not checked."),
       boundaries.unread.length > 0 && el("p", { class: "sub" }, `Imports in ${boundaries.unread.join(", ")} files are not checked. Poise cannot read them.`), ways(way("#/settings/layers?from=quality", found.layers.length ? "Review layer order in settings" : "Set the layers in settings"))),
     section("style", many("Style", style.violations.length), null, style.violations.length ? rows(style.violations.map((item) => finding(item, context, /\blines\b/.test(item.text) ? "file-code" : "code-xml"))) : passed("No rule is broken."), ways(way("#/settings/style?from=quality", "Edit code style rules"))),
+    section("slop", many("slop-guard", slop.violations.length), null,
+      !slop.on ? el("p", { class: "lede" }, "Off. Rules against code that proves less than it could, for Python, TypeScript and JavaScript.")
+        : slop.violations.length ? rows(slop.violations.map((item) => finding(item, context, "ban"))) : !slop.notes.length && passed(`Nothing found by ${slop.groups.join(", ").replace(/, ([^,]*)$/, " and $1")}.`),
+      slop.notes.map((note) => el("p", { class: "sub" }, note)), ways(way("#/settings/slop?from=quality", slop.on ? "Edit slop-guard rule groups" : "Enable rule groups in settings"))),
     section("docs", many("Documentation", docs.length), null, docs.length ? rows(due.map((item) => {
       const doc = find(repo, item.path);
       return row({ sign: "calendar-days", title: nameOf(doc), text: Number.isNaN(Date.parse(doc.stale_after)) ? `Its review date cannot be read: “${doc.stale_after}”.` : `Review overdue since ${date(doc.stale_after)}.`, action: button(href(repo, doc.path), `Review ${{ specs: "spec", decisions: "decision" }[pageOf(doc)] ?? "document"}`) });

@@ -9,6 +9,7 @@ poise/
 ├── scripts/migrate_okf.py   one-time docs migration for pre-1.1 harnesses
 └── templates/
     ├── core/                files every repo gets (scripts, docs, Makefile, lefthook)
+    ├── slop_guard/          slop-guard's rules: python/ (an `ast` checker) and oxlint/ (an Oxlint plugin)
     └── agents/<agent>/      one adapter per agent
 
 dashboard/                   a separate package that shows a generated harness in the browser
@@ -27,6 +28,30 @@ Two rules keep it maintainable:
 `poise.py` decides what is *managed* (rewritten on every upgrade), *authored*
 (written once, then the user's) and *merged* (existing content kept). A new
 template must be added to the right list there, or it will not ship.
+
+## slop-guard
+
+The rules live in `templates/slop_guard/` and are copied into a repository only
+while `slop_guard.groups` in its `poise.json` names a group.
+
+- `python/slop_guard/` is a package on the standard library alone. One rule per
+  module in `rules/<group>/`, each declaring its `group`. `runner.py` runs the
+  Python rules in-process and the Oxlint plugin through the project's oxlint;
+  `scripts/check_slop.py` and `poise.py slop` are thin callers of it. It has
+  to run on Python 3.10, like every generated script.
+- `oxlint/` is the plugin for TypeScript and JavaScript: `index.ts` (group
+  `evidence`), `smells/index.ts` and `effect/index.ts`. Use Oxlint's ESTree
+  API; add no other parser.
+- The smell rules carry the same names in both languages. A change to one
+  needs the matching change in the other.
+- Two rules never report the same code. Where a new rule overlaps an old one,
+  narrow the old one and say in both descriptions which owns the case.
+- A message says what the code fails to prove, then what to do instead, as two
+  sentences: `check_slop.py` prints the second as the `REMEDIATION`. No
+  message suggests switching the rule off.
+- Rule tests live in `tests/slop_guard/`, mirroring the templates, and run
+  with `make test`. A new or changed rule needs one. A new group also goes
+  into `SLOP_GROUPS` in the dashboard (a test compares them).
 
 The dashboard only reads what a harness offers. A new check or plan rule goes
 into the templates, never into `dashboard/`, which calls the repository's own
@@ -103,6 +128,10 @@ agent would:
   settings, a plan review, and the page's Markdown reader. How it looks is
   checked by hand, in light, dark and at phone width.
 - **Installers** — `make install` and `install.sh`, in temporary directories.
+- **slop-guard** — every rule against accepted and rejected snippets (Python
+  with `unittest`, the Oxlint plugin with Oxlint's own rule tester), then the
+  rules through a generated harness: after an edit, in a full run, in both
+  languages, with and without oxlint in the project.
 
 The suite needs no model credentials and does not touch personal installs. It
 does not start a live agent session; do that by hand when you change how a
