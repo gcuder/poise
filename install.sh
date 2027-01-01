@@ -10,7 +10,7 @@
 #
 # Run it again to update. Only those three `poise` directories are replaced.
 #
-#   POISE_REF=v2.0.0 sh install.sh          install a tag or branch (default main)
+#   POISE_REF=2.0.0 sh install.sh          install a tag or branch (default main)
 #   POISE_SRC=/path/to/checkout sh install.sh   install from a local checkout
 #   sh install.sh --uninstall               remove the three directories
 
