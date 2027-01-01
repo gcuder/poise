@@ -118,3 +118,21 @@ test('install.sh installs the poise command, finds a Python, and sets up the PAT
   run({}, '--uninstall');
   assert.match(await readFile(bin, 'utf8'), /somebody else/);
 });
+
+test('the install lines download the installer of the release they name, and nothing is piped into a shell', async () => {
+  const version = /^version: "(.+)"$/m.exec(await readFile(join(repo, 'poise/SKILL.md'), 'utf8'))[1];
+  const installer = await readFile(join(repo, 'install.sh'), 'utf8');
+  assert.match(installer, new RegExp(`^RELEASE="${version.replaceAll('.', '\\.')}"$`, 'm'), 'install.sh installs its own release');
+  assert.match(installer, /^REF="\$\{POISE_REF:-\$RELEASE\}"$/m, 'and no moving branch, unless one is named');
+  const lines = `curl -fsSLO https://raw.githubusercontent.com/gcuder/poise/${version}/install.sh\nsh install.sh\n`;
+  const pages = ['README.md', 'dashboard/README.md', 'install.sh', 'Makefile', 'CONTRIBUTING.md', 'dashboard/poise_dashboard/commands.py'];
+  for (const page of pages) {
+    const text = await readFile(join(repo, page), 'utf8');
+    if (page.endsWith('README.md')) assert.ok(text.includes(lines), `${page} shows the install lines of ${version}`);
+    assert.doesNotMatch(text, /poise\/(main|HEAD)\/install\.sh/, `${page} names a release, not a branch`);
+    assert.doesNotMatch(text, /install\.sh[^\n]*\|\s*(sh|bash)\b/, `${page} runs a downloaded file, not a pipe`);
+  }
+  // What the command prints is the same two lines, for its own version.
+  const shown = spawnSync('python3', ['-c', 'from poise_dashboard.commands import INSTALL; print(INSTALL)'], { encoding: 'utf8', env: { ...process.env, PYTHONPATH: join(repo, 'dashboard'), PYTHONDONTWRITEBYTECODE: '1' } });
+  assert.equal(shown.stdout.replace(/\n {2}/g, '\n'), lines, shown.stderr);
+});

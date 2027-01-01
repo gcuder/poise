@@ -106,6 +106,10 @@ every time, it belongs in `poise.py`.
 - The version lives in `SKILL.md`'s frontmatter and is read from there by
   `poise.py`. Keep `.claude-plugin/plugin.json` at the same number (a test
   checks this).
+- The install lines in both READMEs download `install.sh` from the tag of
+  that version, and `install.sh` installs that tag (`RELEASE`). A new version
+  needs its number in those three places (a test checks this) and a release
+  tagged with it: until the tag exists, the install lines do not work.
 
 ## Testing
 

@@ -11,8 +11,8 @@
 #
 # It also installs the `poise` command into ~/.local/bin (see install.sh).
 #
-# No clone? `curl -fsSL https://raw.githubusercontent.com/gcuder/poise/main/install.sh | sh`
-# does the same copy. Claude Code can also install poise as a plugin.
+# No clone? Download install.sh from a release tag and run `sh install.sh` (see the README):
+# it does the same copy. Claude Code can also install poise as a plugin.
 
 .PHONY: install sync install-check uninstall help _copy test dashboard
 
