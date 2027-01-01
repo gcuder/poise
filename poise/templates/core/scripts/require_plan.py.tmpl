@@ -2,28 +2,35 @@
 """
 Plan gate for {{REPO_NAME}}.
 
-Blocks multi-file source edits until an execution plan exists in
-docs/exec-plans/active/. The harness's own rule: work touching more than
-two modules gets a plan first. Single / two-file changes are never gated.
+Blocks multi-file source edits until an execution plan with steps exists in
+docs/exec-plans/active/. The harness's own rule: work touching more than two
+source files gets a plan first. Single / two-file changes are never gated.
 
 Two modes:
   --pretooluse   Edit-time gate. Reads the agent's PreToolUse JSON envelope
                  on stdin (session_id, tool_input.file_path). Exit 2 with a
                  remediation on stderr to block the edit; exit 0 to allow.
                  (Claude Code blocks on exit 2 and feeds stderr to the model;
-                 the OpenCode plugin throws on a non-zero exit.)
+                 the OpenCode plugin throws on a non-zero exit. Pi has this
+                 gate built in and does not call the script.)
   --staged       Commit-time backstop (lefthook pre-commit). Counts staged
                  source files; exit 1 with remediation to block the commit;
-                 exit 0 to allow. Agent-agnostic — this is Codex's gate.
+                 exit 0 to allow. Agent-agnostic — this is Codex's gate, and
+                 it covers edits made through a shell command.
 
-Writing the plan itself is never blocked — anything under docs/ and any
-non-source file is exempt, so there is no deadlock.
+The edit-time gate counts the distinct source files a session edited while no
+plan was active. Files it already counted stay editable; a further one is
+blocked until the plan exists. Writing the plan itself is never blocked —
+anything under docs/ and any non-source file is exempt, so there is no
+deadlock. Commits that finish a merge, cherry-pick, revert or rebase are not
+gated: their files were planned where they were written.
 
 Disable with POISE_GATE=0.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -34,36 +41,57 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _plans  # noqa: E402
 
-SOURCE_EXTENSIONS = {".py", ".ts", ".tsx", ".go", ".rs", ".java", ".kt", ".rb"}
 PLAN_THRESHOLD = 2  # more than this many source files without a plan → block
 
 REMEDIATION = (
     f"POISE PLAN GATE: this task is editing more than {PLAN_THRESHOLD} source "
     "files with no execution plan.\n"
-    "Create docs/exec-plans/active/<slug>.md FIRST (enter plan mode / use your "
-    "plan tool / run /plan), then work from it, checking off `- [ ]` steps.\n"
+    "Create docs/exec-plans/active/<slug>.md FIRST, from "
+    "docs/exec-plans/template.md, with the work as `- [ ]` steps (enter plan "
+    "mode / use your plan tool / run your plan command), then work from it.\n"
     "Writing the plan is not blocked. Disable the gate with POISE_GATE=0."
 )
 
+# Git state files that mark a commit as finishing an operation, not new work.
+IN_PROGRESS = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply")
+
+
+def _relative(path: str) -> Path | None:
+    """`path` relative to the harness root, or None when it lies outside it."""
+    root = _plans.project_dir().resolve()
+    candidate = Path(path.strip())
+    try:
+        return (root / candidate).resolve().relative_to(root)
+    except (OSError, ValueError):
+        return None
+
 
 def _is_source(path: str) -> bool:
-    p = path.strip().replace("\\", "/")
-    if not p:
+    if not path.strip():
         return False
-    # Never gate docs (the plan lives there) or non-source files.
-    if "docs" in Path(p).parts:
+    rel = _relative(path)
+    # Only this harness's own docs/ is exempt (the plan lives there): a
+    # directory named docs somewhere else in the path is source like any other.
+    if rel is None or rel.parts[:1] == ("docs",):
         return False
-    return Path(p).suffix in SOURCE_EXTENSIONS
+    return rel.suffix.lower() in _plans.SOURCE_EXTENSIONS
 
 
 def _state_path(session_id: str) -> Path:
-    safe = "".join(c for c in session_id if c.isalnum() or c in "-_") or "default"
-    return Path(tempfile.gettempdir()) / f"poise-plan-gate-{safe}.json"
+    # One directory per user, one file per project and session.
+    owner = os.environ.get("USER") or os.environ.get("USERNAME") or "user"
+    state_dir = Path(tempfile.gettempdir()) / f"poise-{owner}"
+    try:
+        state_dir.mkdir(mode=0o700, exist_ok=True)
+    except OSError:
+        pass
+    key = f"{_plans.project_dir().resolve()}\0{session_id}".encode("utf-8")
+    return state_dir / f"plan-gate-{hashlib.sha256(key).hexdigest()[:32]}.json"
 
 
 def _seen_files(session_id: str) -> set[str]:
     try:
-        data = json.loads(_state_path(session_id).read_text())
+        data = json.loads(_state_path(session_id).read_text(encoding="utf-8"))
         return set(data) if isinstance(data, list) else set()
     except (OSError, json.JSONDecodeError, ValueError):
         return set()
@@ -71,7 +99,7 @@ def _seen_files(session_id: str) -> set[str]:
 
 def _save_files(session_id: str, files: set[str]) -> None:
     try:
-        _state_path(session_id).write_text(json.dumps(sorted(files)))
+        _state_path(session_id).write_text(json.dumps(sorted(files)), encoding="utf-8")
     except OSError:
         pass
 
@@ -100,24 +128,39 @@ def pretooluse() -> int:
 
     session_id = str(payload.get("session_id") or "default")
     seen = _seen_files(session_id)
-    seen.add(os.path.abspath(file_path))
-    _save_files(session_id, seen)
-
-    if len(seen) > PLAN_THRESHOLD:
+    name = str(_relative(file_path))
+    if name in seen:
+        return 0
+    if len(seen) >= PLAN_THRESHOLD:
         return _block(2)
+    seen.add(name)
+    _save_files(session_id, seen)
     return 0
 
 
-def staged() -> int:
-    if _plans.has_active_plan():
-        return 0
+def _git(*args: str) -> str:
     try:
-        out = subprocess.run(
-            ["git", "diff", "--cached", "--name-only"],
-            capture_output=True, text=True, check=False,
+        return subprocess.run(
+            ["git", *args], cwd=_plans.project_dir(),
+            capture_output=True, text=True, encoding="utf-8", check=False,
         ).stdout
-    except FileNotFoundError:
+    except (OSError, ValueError):
+        return ""
+
+
+def _finishing_an_operation() -> bool:
+    for name in IN_PROGRESS:
+        path = _git("rev-parse", "--git-path", name).strip()
+        if path and (_plans.project_dir() / path).exists():
+            return True
+    return False
+
+
+def staged() -> int:
+    if _plans.has_active_plan() or _finishing_an_operation():
         return 0
+    # --relative: paths from the harness root, and only files inside it.
+    out = _git("diff", "--cached", "--name-only", "--relative")
     source = [f for f in out.splitlines() if _is_source(f)]
     if len(source) > PLAN_THRESHOLD:
         return _block(1)

@@ -9,8 +9,8 @@
 Before editing, read the `docs/` file for the area you're touching (see **Start
 here**; `docs/index.md` lists every doc with a one-line description). For multi-step work (more than two files / modules), create an execution
 plan in `docs/exec-plans/active/` **before** editing and work from it. Your
-SessionStart brief surfaces the active plan and these rules every session; the
-plan gate (`scripts/require_plan.py`, on by default) enforces it.
+agent surfaces the active plan and these rules every session; the plan gate
+(on by default) enforces it.
 
 ---
 
@@ -82,16 +82,15 @@ Violations are caught by `{{CHECK_ARCH_CMD}}` and the post-write hook.
 Multi-step work (more than two files / modules) gets an execution plan in
 `docs/exec-plans/active/` **before editing — do not start editing until the plan
 exists.** Simple tasks (single file, one session): work directly. The plan gate
-(`scripts/require_plan.py`, on by default) enforces this; disable with `POISE_GATE=0`.
+enforces this at edit time in the agent and at commit time
+(`scripts/require_plan.py --staged`); disable with `POISE_GATE=0`.
 
-**Active plans are created automatically.** When you approve a plan in Claude
-Code's plan mode, the `ExitPlanMode` hook writes it to
-`docs/exec-plans/active/<slug>.md`. When every checkbox in that plan is marked
-`- [x]`, the pre-commit hook moves it to `docs/exec-plans/completed/` in that
-commit, with its log entry and index line, so tick the last box before you
-commit. If you tick it after the last commit, the agent's end-of-turn hook asks
-you to commit it. The
-`{{PLAN_CMD}}` command is a manual fallback for agents without plan mode.
+Create a plan with your agent's plan command ({{AGENT_PLAN_HINT}}) or
+`{{PLAN_CMD}}`, from `docs/exec-plans/template.md`. When every step in a plan
+is marked `- [x]`, the pre-commit hook moves it to
+`docs/exec-plans/completed/` in that commit, with its log entry and index
+line, so tick the last box before you commit. If you tick it after the last
+commit, your agent asks you to commit it.
 
 `docs/` is an OKF knowledge bundle: each doc starts with YAML frontmatter
 (`type`, `title`, `description`, `tags`, `generated`). Pick tags per doc from its

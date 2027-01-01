@@ -36,7 +36,7 @@ import check_okf  # noqa: E402
 
 
 def completed_text(path: Path) -> str:
-    text = path.read_text(errors="ignore")
+    text = _okf.read_text(path)
     try:
         meta, body = _okf.split(text)
     except ValueError:
@@ -55,7 +55,7 @@ def append_log(plans_dir: Path, title: str, name: str) -> None:
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     entry = f"- **Completion**: [{title}](completed/{name})\n"
     try:
-        lines = log.read_text().splitlines(keepends=True) if log.exists() \
+        lines = _okf.read_text(log).splitlines(keepends=True) if log.exists() \
             else ["# Exec plan log\n", "\n"]
     except OSError:
         return
@@ -67,7 +67,7 @@ def append_log(plans_dir: Path, title: str, name: str) -> None:
         at = first if first is not None else len(lines)
         lines[at:at] = [heading, entry, "\n"]
     try:
-        log.write_text("".join(lines))
+        _okf.write_text(log, "".join(lines))
     except OSError:
         pass
 
@@ -92,7 +92,7 @@ def archive(plans_dir: Path) -> None:
             completed.mkdir(parents=True, exist_ok=True)
             # Exclusive create: two processes cannot clobber history. The
             # source is removed only after the archived copy is written.
-            with open(target, "x") as handle:
+            with open(target, "x", encoding="utf-8") as handle:
                 handle.write(completed_text(path))
             path.unlink()
             append_log(plans_dir, info["title"], path.name)
@@ -132,7 +132,8 @@ def check() -> None:
 
 
 def main() -> int:
-    os.environ["CLAUDE_PROJECT_DIR"] = str(ROOT)
+    # Git hooks run this from the repository top; the plans are this harness's.
+    os.environ["POISE_PROJECT_DIR"] = str(ROOT)
     plans_dir = ROOT / "docs/exec-plans"
     try:
         if "--check" in sys.argv:

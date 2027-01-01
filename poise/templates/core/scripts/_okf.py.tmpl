@@ -11,9 +11,12 @@ gc_static.py and _plans.py so every caller reads and writes frontmatter the
 same way.
 
 Standard library only — target repos may not have PyYAML. The parser covers
-the YAML subset OKF frontmatter uses: scalars, inline `[a, b]` lists, block
-lists, one level of nested mappings, and lists of mappings. Values stay
-strings. Unknown keys are preserved on round-trip.
+the YAML subset OKF frontmatter uses: scalars, block scalars (`>` and `|`),
+inline `[a, b]` lists, block lists, one level of nested mappings, and lists of
+mappings. Values stay strings. Unknown keys are preserved on round-trip; a
+value nested deeper than that is written back in YAML flow style.
+
+Every file is read and written as UTF-8, whatever the platform default.
 """
 
 from __future__ import annotations
@@ -50,7 +53,22 @@ DATE_ONLY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 # ── paths ────────────────────────────────────────────────────────────────
 
 def project_dir() -> Path:
-    return Path(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
+    """The harness root: the directory that holds scripts/ and docs/.
+
+    POISE_PROJECT_DIR (or CLAUDE_PROJECT_DIR, which Claude Code sets) overrides
+    it. The default is this script's parent directory, not the working
+    directory, so a hook started from a subdirectory finds the same plans.
+    """
+    override = os.environ.get("POISE_PROJECT_DIR") or os.environ.get("CLAUDE_PROJECT_DIR")
+    return Path(override) if override else Path(__file__).resolve().parent.parent
+
+
+def read_text(path: Path) -> str:
+    return path.read_text(encoding="utf-8", errors="ignore")
+
+
+def write_text(path: Path, text: str) -> None:
+    path.write_text(text, encoding="utf-8")
 
 
 def docs_dir() -> Path:
@@ -106,17 +124,41 @@ def parse_time(value: object) -> datetime | None:
 
 # ── frontmatter parse / dump ─────────────────────────────────────────────
 
+def _split_flow(inner: str) -> list[str]:
+    """Split a flow collection's content on top-level commas: not inside
+    quotes, and not inside a nested `[...]` or `{...}`."""
+    parts: list[str] = []
+    depth = 0
+    quote = ""
+    current = ""
+    for char in inner:
+        if quote:
+            quote = "" if char == quote else quote
+        elif char in "\"'":
+            quote = char
+        elif char in "[{":
+            depth += 1
+        elif char in "]}":
+            depth -= 1
+        elif char == "," and depth == 0:
+            parts.append(current)
+            current = ""
+            continue
+        current += char
+    if current.strip():
+        parts.append(current)
+    return parts
+
+
 def _scalar(raw: str) -> object:
     raw = raw.strip()
     if raw.startswith("[") and raw.endswith("]"):
-        inner = raw[1:-1].strip()
-        return [_scalar(part) for part in inner.split(",")] if inner else []
+        return [_scalar(part) for part in _split_flow(raw[1:-1])]
     if raw.startswith("{") and raw.endswith("}"):
-        inner = raw[1:-1].strip()
         out: dict = {}
-        for part in inner.split(",") if inner else []:
+        for part in _split_flow(raw[1:-1]):
             key, _, val = part.partition(":")
-            out[key.strip()] = _scalar(val)
+            out[_scalar(key)] = _scalar(val)
         return out
     if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "\"'":
         if raw[0] == '"':
@@ -128,6 +170,9 @@ def _scalar(raw: str) -> object:
     if " #" in raw:
         raw = raw.split(" #", 1)[0].rstrip()
     return raw
+
+
+BLOCK_SCALAR = re.compile(r"^[>|][+-]?$")
 
 
 def _indent(line: str) -> int:
@@ -168,16 +213,54 @@ def _parse_block(lines: list[str], start: int, indent: int) -> tuple[object, int
         if not sep:
             raise ValueError(f"expected 'key: value', got {lines[i].strip()!r}")
         i += 1
-        if val.strip():
+        if BLOCK_SCALAR.match(val.strip()):
+            mapping[key.strip()], i = _parse_block_scalar(lines, i, val.strip()[0], child)
+        elif val.strip():
             mapping[key.strip()] = _scalar(val)
         else:
             mapping[key.strip()], i = _parse_block(lines, i, child)
     return mapping, i
 
 
+def _strip_comments(raw: list[str]) -> list[str]:
+    """Drop `#` comment lines, except inside a block scalar, where `#` is text."""
+    out: list[str] = []
+    scalar_indent: int | None = None
+    for line in raw:
+        if scalar_indent is not None:
+            if not line.strip() or _indent(line) > scalar_indent:
+                out.append(line)
+                continue
+            scalar_indent = None
+        if line.lstrip().startswith("#"):
+            continue
+        if BLOCK_SCALAR.match(line.partition(":")[2].strip()):
+            scalar_indent = _indent(line)
+        out.append(line)
+    return out
+
+
+def _parse_block_scalar(lines: list[str], start: int, style: str, parent: int = 0) -> tuple[str, int]:
+    """A `>` (folded) or `|` (literal) scalar: the lines indented deeper than its key."""
+    i = start
+    chunk: list[str] = []
+    while i < len(lines) and (not lines[i].strip() or _indent(lines[i]) > parent):
+        chunk.append(lines[i])
+        i += 1
+    while chunk and not chunk[-1].strip():
+        chunk.pop()
+    indent = min((_indent(l) for l in chunk if l.strip()), default=0)
+    text = [l[indent:] for l in chunk]
+    if style == "|":
+        return "\n".join(text), i
+    # Folded: lines join with a space, a blank line starts a new paragraph.
+    paragraphs = "\n".join(text).split("\n\n")
+    return "\n".join(" ".join(p.split("\n")).strip() for p in paragraphs), i
+
+
 def parse(block: str) -> dict:
     """Parse frontmatter YAML (subset). Raises ValueError on malformed input."""
-    lines = [l.rstrip() for l in block.splitlines() if not l.lstrip().startswith("#")]
+    lines = _strip_comments([l.rstrip() for l in block.splitlines()])
     meta: dict = {}
     i = 0
     while i < len(lines):
@@ -191,7 +274,9 @@ def parse(block: str) -> dict:
         if not sep or not key.strip():
             raise ValueError(f"expected 'key: value', got {line.strip()!r}")
         i += 1
-        if val.strip():
+        if BLOCK_SCALAR.match(val.strip()):
+            meta[key.strip()], i = _parse_block_scalar(lines, i, val.strip()[0])
+        elif val.strip():
             meta[key.strip()] = _scalar(val)
         else:
             meta[key.strip()], i = _parse_block(lines, i, 0)
@@ -216,8 +301,11 @@ def split(text: str) -> tuple[dict | None, str]:
 def _quote(value: object) -> str:
     # Plain YAML scalars allow `human:x` and ISO timestamps; quote only what
     # YAML would misread (": ", " #", leading indicators, flow characters).
+    if isinstance(value, (dict, list)):
+        # Deeper than the block style below writes: flow style keeps it intact.
+        return json.dumps(value, ensure_ascii=False)
     text = str(value)
-    if text == "" or text != text.strip() or ": " in text or " #" in text \
+    if text == "" or text != text.strip() or ": " in text or " #" in text or "\n" in text \
             or text.endswith(":") or re.search(r"[\[\]{},]", text) \
             or text[0] in "&*!|>'\"%@`-?#" \
             or text.lower() in {"true", "false", "null", "yes", "no", "~"}:
@@ -255,7 +343,7 @@ def join(meta: dict, body: str) -> str:
 def read(path: Path) -> tuple[dict | None, str]:
     """Best-effort read: (None, body) on missing or malformed frontmatter."""
     try:
-        text = path.read_text(errors="ignore")
+        text = read_text(path)
     except OSError:
         return None, ""
     try:
@@ -400,7 +488,7 @@ def update_file(path: Path, **changes: object) -> bool:
         return False
     meta.update(changes)
     try:
-        path.write_text(join(meta, body))
+        write_text(path, join(meta, body))
     except OSError:
         return False
     return True

@@ -13,7 +13,9 @@
 
 </div>
 
-> **New: docs are now an [OKF](https://github.com/GoogleCloudPlatform/knowledge-catalog) knowledge bundle.** Every file poise generates in `docs/` follows Google's [Open Knowledge Format v0.2](https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/main/okf/SPEC.md): YAML frontmatter with `type`, `title`, `description`, provenance and trust fields, plus generated `index.md` listings. Already using poise? Ask your agent to "upgrade harness", or run `make migrate-docs` to preview the migration. See [Knowledge bundle (OKF)](#-knowledge-bundle-okf).
+> **New: Pi has poise built in.** [gcuder/pi](https://github.com/gcuder/pi) ships the hooks as a built-in extension: start it in a repository without a harness and it offers to generate one, with nothing to install and no adapter code in your repo. See [Using Pi](#using-pi).
+>
+> **Docs are an [OKF](https://github.com/GoogleCloudPlatform/knowledge-catalog) knowledge bundle.** Every file poise generates in `docs/` follows Google's [Open Knowledge Format v0.2](https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/main/okf/SPEC.md): YAML frontmatter with `type`, `title`, `description`, provenance and trust fields, plus generated `index.md` listings. Already using poise? Ask your agent to "upgrade harness", or run `make migrate-docs` to preview the migration. See [Knowledge bundle (OKF)](#-knowledge-bundle-okf).
 
 ---
 
@@ -45,6 +47,8 @@ Then, in **any repo**, just ask your agent:
 
 It reads your code, shows you a plan, waits for your **yes**, and writes the harness. That's it.
 
+Using [Pi with built-in poise](#using-pi)? Skip the install: start `pi` in the repo and the setup step begins on its own, or run `/poise init`.
+
 <details>
 <summary><code>make install</code> — what it does</summary>
 
@@ -52,7 +56,7 @@ Copies the skill into every supported agent's skills directory in one shot:
 
 - `~/.claude/skills/poise/` — picked up by both **Claude Code** and **OpenCode** (OpenCode reads `.claude/skills/` natively).
 - `~/.codex/skills/poise/` — picked up by **Codex** (honors `$CODEX_HOME`). Codex loads skill metadata on launch, so **restart Codex** after installing.
-- `~/.pi/agent/skills/poise/` — picked up by **Pi** (honors `$PI_CODING_AGENT_DIR`). Run `/reload` after installing, then `/skill:harness-generator generate harness for this repo`.
+- `~/.pi/agent/skills/poise/` — picked up by **Pi** (honors `$PI_CODING_AGENT_DIR`). Only needed to run a newer generator than the one your Pi ships; run `/reload` after installing, then `/skill:harness-generator generate harness for this repo`.
 
 Keeping it fresh:
 
@@ -99,14 +103,15 @@ scripts/
 ├── check_style.py              # golden-principles linter (size, logging, naming, components)
 ├── gc_static.py                # deterministic doc-gardening sweep (read-only)
 ├── _plans.py                   # shared active-plan parser
-├── session_brief.py            # SessionStart brief: rules + active plan
 ├── require_plan.py             # plan gate: block multi-file edits until a plan exists
-├── nudge_plan.py               # directive plan reminder + re-surfaces active plan
-├── nudge_docs.py               # docs-update reminder for wide-touching sessions
 ├── check_okf.py                # OKF conformance check + index.md generator
 ├── archive_plans.py            # pre-commit: finished plans → completed/ + log.md
-├── capture_plan.py             # approved plan-mode plan → active/ (OKF)
-└── migrate_okf.py              # upgrade pre-OKF docs in place (dry run by default)
+├── migrate_okf.py              # upgrade pre-OKF docs in place (dry run by default)
+│   # only for agents whose hooks call scripts (Claude Code, Codex, OpenCode):
+├── session_brief.py            # SessionStart brief: rules + active plan
+├── nudge_plan.py               # directive plan reminder + re-surfaces active plan
+├── nudge_docs.py               # docs-update reminder for wide-touching branches
+└── capture_plan.py             # approved plan-mode plan → active/ (OKF)
 tests/
 ├── test_architecture.py        # structural arch tests enforced in CI
 └── test_style.py               # structural style tests enforced in CI
@@ -158,9 +163,7 @@ WORKFLOW.md                     # Symphony-compatible workflow definition
 
 ```
 .pi/
-├── extensions/harness.ts       # native lifecycle/tool hooks; feedback in context
-├── hooks/archive_plans.py      # collision-safe completed-plan archival
-└── prompts/                   # /sync-docs, /plan <task>
+└── poise.json                  # the repo's checks and command guards — the hooks are built into Pi
 ```
 
 </details>
@@ -246,33 +249,43 @@ Every layer is a single env var away from off (`POISE_BRIEF=0`, `POISE_NUDGE_PLA
 | [Claude Code](https://claude.ai/code) | `AGENTS.md` + `CLAUDE.md` | `.claude/settings.json` — SessionStart / Pre+PostToolUse / UserPromptSubmit / Stop | `.claude/commands/` |
 | [Codex](https://openai.com/codex) | `AGENTS.md` | `.codex/config.toml` + `WORKFLOW.md` (Symphony-compatible) | — |
 | [OpenCode](https://opencode.ai) | `AGENTS.md` | `.opencode/plugins/harness.ts` — tool.execute / session.idle | `.opencode/commands/` |
-| [Pi](https://pi.dev) (0.99.2+) | `AGENTS.md` | `.pi/extensions/harness.ts` — native session, prompt, tool, and settlement events | `.pi/prompts/` |
+| [Pi](https://github.com/gcuder/pi) (with built-in poise) | `AGENTS.md` | built into Pi; `.pi/poise.json` holds the repo's checks and guards | `/poise plan`, `/poise sync`, built in |
 
 All agents share the same core harness. Agent-specific files are purely additive — [add a new one](CONTRIBUTING.md) with a single directory.
 
 ### Using Pi
 
-After generation, review `.pi/extensions/harness.ts`, start Pi at the repo root,
-grant project trust, and run `/reload`. The extension refreshes the rules and
-active plan before each run, blocks the third distinct source-file edit without
-a plan, and appends formatter/linter feedback directly to tool results. It
-archives fully checked plans without overwriting history; docs reminders do
-not force extra model requests. `/plan <task>` and `/sync-docs` are native
-prompt templates.
+[gcuder/pi](https://github.com/gcuder/pi) has poise built in, so a harnessed
+repo needs no adapter code. Pi treats any directory with `docs/exec-plans/` as
+a harness and
 
-Print/RPC automation requires saved project trust or an explicit reviewed
-`--approve`, e.g. `pi --approve -p "<task>"`. Declining trust or disabling
-extensions disables these hooks. Requires Pi 0.99.2+ with the
-`@earendil-works/pi-coding-agent` API, Python 3.10+, and the repo's check tools.
-Older `@mariozechner/pi-coding-agent` builds need a compatibility adapter.
+- keeps the plan state in its system prompt, sent once and again only when a
+  step is ticked or a plan appears,
+- blocks the third source-file edit of a session without a plan,
+- runs the checks from `.pi/poise.json` after each `write`/`edit` and appends
+  only what failed to the tool result,
+- blocks commands matching a guard (`--no-verify`, `rm -rf /`, and whatever
+  your repo adds),
+- reminds once when a finished plan waits for its commit or when many source
+  files changed and no doc did.
 
-The edit gate covers built-in write/edit (including nested calls through Pi's
-tool execution API), not arbitrary shell/custom/MCP mutations. Command-pattern
-guards are heuristics, **not a sandbox**; keep Git hooks and CI enabled.
-The core architecture checker parses Python imports only: other languages need
-a language-specific checker or must report that boundary coverage is missing.
-See the [Pi adapter guide](poise/templates/agents/pi/ADAPTER.md) for configuration,
-concurrency, escape hatches, and limitations.
+Start `pi` in a git repo without a harness and the setup step begins on its
+own, once per repo; it shows its discovery summary and waits for your yes
+before writing. `/poise` shows the state, `/poise init`, `/poise upgrade`,
+`/poise plan <task>` and `/poise sync` start the steps by hand.
+
+Turn it off with `pi --no-poise` or `POISE=0` for a run, `/poise off` for a
+session, or by disabling `poise` under Built-in in `pi config` for good.
+Single features follow the `POISE_*` variables and `poise.json`.
+
+`.pi/poise.json` names commands, so Pi reads it only for a trusted project.
+The gate and the checks cover Pi's `write`/`edit` tools, not arbitrary shell
+commands, and guards are patterns, **not a sandbox**; keep Git hooks and CI
+enabled. The core architecture checker parses Python imports only: other
+languages need a language-specific checker or must report that boundary
+coverage is missing. See the [Pi adapter guide](poise/templates/agents/pi/ADAPTER.md)
+for the config format, upgrading from the generated `.pi/extensions/harness.ts`
+of poise 1.1.0, and limitations.
 
 ---
 
@@ -282,7 +295,7 @@ poise is a `SKILL.md` — a structured protocol any coding agent can follow. Thr
 
 1. **Discover** — reads your repo, infers the layer model, flags restricted/forbidden packages.
 2. **Confirm** — shows you a summary and **waits for approval** before writing anything.
-3. **Generate** — fills every template and produces the harness.
+3. **Generate** — `scaffold.py` copies the files that are the same in every repo (scripts, static docs); the agent writes the ones that need judgment (rules, linters, docs) from the templates.
 
 And after generation, `/sync-docs` keeps it healthy: a deep doc-gardening sweep, with its deterministic baseline (ticked-off plans, stale rows, broken links) extracted into `scripts/gc_static.py` and run automatically by lefthook on every merge.
 

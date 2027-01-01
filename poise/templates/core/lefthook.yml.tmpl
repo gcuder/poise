@@ -38,7 +38,9 @@ pre-commit:
     # Plan gate (agent-agnostic backstop; on by default). Blocks a commit that
     # changes more than two source files with no execution plan in
     # docs/exec-plans/active/. This is the guaranteed gate for agents without
-    # an edit-time hook (e.g. Codex). Disable with POISE_GATE=0.
+    # an edit-time hook (e.g. Codex), and for edits made through a shell
+    # command. Merge, cherry-pick, revert and rebase commits pass.
+    # Disable with POISE_GATE=0.
     - name: plan-gate
       run: python3 scripts/require_plan.py --staged
       fail_text: |
@@ -80,8 +82,9 @@ pre-push:
 
 # Post-merge: deterministic doc-gardening sweep.
 # Read-only — exits 0 always so it never blocks merges. The report is
-# tee'd to docs/.gc-report-YYYYMMDD.md (gitignored); scripts/session_brief.py
-# lists the newest report's findings at the start of the next agent session.
+# tee'd to docs/.gc-report-YYYYMMDD.md (gitignored) for you to read. Agents do
+# not read the report: they run the same checks live, so a fixed finding is
+# gone at once.
 post-merge:
   commands:
     gc-static:

@@ -56,24 +56,20 @@ The SKILL.md is the generator logic. Changes to it affect all agents.
 
 ## Testing
 
-The generator protocol is a prompt; adapter behavior and installation have
-automated regression tests. Run them with Node.js 22.19+ and Python 3.10+:
+The generator protocol is a prompt; the scripts it installs, the scaffold and
+the installer have automated regression tests. Run them with Node.js 22.19+
+and Python 3.10+:
 
 ```bash
-npm ci --ignore-scripts
 make test
 ```
 
-The suite renders the Pi templates, invokes native handlers with real Python
-scripts and Pi's mutation queue, exercises installation in isolated temporary
-directories, and typechecks the extension against the pinned Pi 0.99.2 API.
-It requires no model credentials and does not modify personal installs.
-The pinned upstream Pi 0.99.2 test dependency currently shrinkwraps
-`brace-expansion` 5.0.9, which `npm audit` flags for denial-of-service issues.
-This is a dev-only upstream dependency, not shipped in generated harnesses;
-use trusted fixture inputs and update the pin when upstream fixes it. Do not
-hide the finding by changing only the lockfile: upstream's shrinkwrap can
-still install the old version.
+The suite renders the script templates into throwaway git repositories and
+runs the real Python scripts there (plan gate, linters, OKF, archival, gc),
+runs `scaffold.py` against empty and existing repositories, and exercises
+installation in isolated temporary directories. It has no dependencies, needs
+no model credentials and does not modify personal installs. Pi's side of the
+harness is tested in Pi's own repository.
 
 Before submitting a PR:
 
@@ -82,11 +78,14 @@ Before submitting a PR:
 3. Run `make check-arch` on the output.
 4. Verify the AGENTS.md is under 100 lines.
 5. Verify every violation in `check-arch` output has a REMEDIATION line.
-6. For Pi, trust the generated project, `/reload`, verify the session brief,
-   third-source-file block, model-visible lint feedback, `/plan`, `/sync-docs`,
-   completed-plan archival, and all `POISE_*` escape hatches. Test print/RPC
-   mode without UI. Never claim non-Python architecture coverage from the
+6. For Pi, trust the generated project and check with `/poise` that the
+   checks and guards of `.pi/poise.json` were read, then verify the
+   third-source-file block, lint feedback in the tool result, `/poise plan`
+   and `/poise sync`. Never claim non-Python architecture coverage from the
    Python-only core checker.
+7. A script that is the same in every repository goes into `scaffold.py`'s
+   lists, with only `{{REPO_NAME}}` to fill; a template that needs more
+   placeholders is the agent's to write and stays out of them.
 
 ## License
 

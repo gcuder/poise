@@ -4,8 +4,10 @@ Shared active-plan helpers for {{REPO_NAME}}.
 
 Single source of truth for reading docs/exec-plans/active/ and the
 `- [ ]` / `- [x]` checkbox convention. Imported by session_brief.py,
-nudge_plan.py, and require_plan.py so every Python caller parses plans
-identically.
+nudge_plan.py, require_plan.py, archive_plans.py and gc_static.py so every
+Python caller parses plans identically. A step is a top-level checkbox line
+outside fenced code and HTML comments; Pi's built-in poise support counts
+steps the same way.
 
 Plans are OKF concepts (`type: Exec Plan`): the title comes from frontmatter
 `title`, falling back to the first H1. archive_plans.py reuses parse_plan, so
@@ -19,7 +21,6 @@ empty results on error.
 
 from __future__ import annotations
 
-import os
 import re
 import sys
 from pathlib import Path
@@ -32,6 +33,14 @@ CHECKED_RE = re.compile(r"^- \[[xX]\]\s*(.*)$")
 TITLE_RE = re.compile(r"^#\s+(.*)$")
 SECTION_RE = re.compile(r"^##\s+(.*?)\s*$")
 COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+# A step inside a code sample or a comment is an example, not work to do.
+FENCED_CODE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})[^\n]*\n.*?^ {0,3}\1[`~]*[ \t]*$", re.MULTILINE | re.DOTALL)
+
+# Files that count as source for the plan gate and the docs nudge.
+SOURCE_EXTENSIONS = {
+    ".c", ".cc", ".cpp", ".cs", ".cts", ".go", ".h", ".hpp", ".java", ".js", ".jsx", ".kt",
+    ".mjs", ".mts", ".php", ".py", ".rb", ".rs", ".scala", ".swift", ".ts", ".tsx", ".vue",
+}
 
 # Sections every plan must have; the full shape is docs/exec-plans/template.md.
 PLAN_SECTIONS = ["Summary", "Context", "Scope", "Approach", "Decisions",
@@ -41,7 +50,7 @@ REQUIRED_SECTIONS = ["Summary", "Approach", "Decisions", "Steps", "Verification"
 
 
 def project_dir() -> Path:
-    return Path(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
+    return _okf.project_dir()
 
 
 def active_dir() -> Path:
@@ -67,7 +76,9 @@ def iter_active_plans() -> list[Path]:
 
 
 def has_active_plan() -> bool:
-    return bool(iter_active_plans())
+    """True when a plan with at least one step is active. A file without any
+    checkbox is a draft, not a plan: it does not open the plan gate."""
+    return any(parse_plan(p)["total"] for p in iter_active_plans())
 
 
 def parse_plan(path: Path) -> dict:
@@ -76,7 +87,7 @@ def parse_plan(path: Path) -> dict:
     title = str((meta or {}).get("title") or "").strip() or path.stem
     checked = 0
     unchecked_steps: list[str] = []
-    lines = body.splitlines()
+    lines = COMMENT_RE.sub("", FENCED_CODE_RE.sub("", body)).splitlines()
 
     got_title = bool(meta and meta.get("title"))
     for line in lines:

@@ -20,7 +20,8 @@ test('installer supports Pi agent-dir override, paths with spaces, sync/status/u
   assert.equal(installed.status, 0, installed.stdout + installed.stderr);
   for (const dest of dests) {
     assert.match(await readFile(join(dest, 'SKILL.md'), 'utf8'), /#### Pi/);
-    await access(join(dest, 'templates/agents/pi/.pi/extensions/harness.ts.tmpl'));
+    await access(join(dest, 'templates/agents/pi/.pi/poise.json.tmpl'));
+    await access(join(dest, 'scaffold.py'));
   }
   assert.match(command('install-check').stdout, /Pi[\s\S]*in sync/);
   // Install refuses if ANY target exists before writing another target.

@@ -4,7 +4,8 @@ Plan nudge for {{REPO_NAME}}.
 
 Called by per-agent UserPromptSubmit (or closest) hooks. Reads a JSON
 envelope on stdin (shape varies per agent; we look for `prompt` /
-`user_prompt` / `text` fields). Two jobs, every turn:
+`user_prompt` / `text` fields). Pi has this reminder built in and does not
+call the script. Two jobs, every turn:
 
   1. If an execution plan is active in docs/exec-plans/active/, re-surface a
      one-line reminder so the agent keeps working from it and ticking steps.
@@ -46,7 +47,7 @@ CROSS_CUTTING = re.compile(
     r"all of|each of|wide(-| )?ranging)\b",
     re.IGNORECASE,
 )
-FILE_REF = re.compile(r"[A-Za-z0-9_./-]+\.(py|ts|tsx|go|rs|java|kt|rb|md|yml|yaml|toml|json)\b")
+FILE_REF = re.compile(r"[A-Za-z0-9_./-]+\.(py|ts|tsx|js|jsx|go|rs|java|kt|rb|md|yml|yaml|toml|json)\b")
 
 SHAPE = (
     "Write the plan with these sections from docs/exec-plans/template.md: "
@@ -64,8 +65,9 @@ def extract_prompt(payload: dict) -> str:
     for key in ("prompt", "user_prompt", "text", "input", "message"):
         if isinstance(payload.get(key), str):
             return payload[key]
-    # Fallback: stringify entire payload — heuristic still works on raw text.
-    return json.dumps(payload)
+    # No prompt field: say nothing rather than guess from the envelope's paths
+    # and ids, which look like file references to the heuristic below.
+    return ""
 
 
 def looks_multi_step(prompt: str) -> bool:

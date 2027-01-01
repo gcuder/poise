@@ -12,6 +12,13 @@ Every violation prints a REMEDIATION instruction designed to be read
 by both humans and coding agents. The agent can self-correct in the
 same context window turn without consulting a human.
 
+A file's layer is the first directory of its path (from the repository root)
+that names a layer, so `src/app/services/users.py` is in `services`. An
+import's layer is found the same way in its dotted name, so
+`from app.services.users import x` and `from ..services import x` both point
+at `services`. This checker parses Python imports only: other languages need
+their own checker (see docs/architecture.md).
+
 Usage:
     python scripts/check_architecture.py              # check all files
     python scripts/check_architecture.py path/to/file.py
@@ -20,6 +27,8 @@ Usage:
 import ast
 import sys
 from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
 
 LAYERS: list[str] = [
     {{LAYERS_LIST}}
@@ -31,7 +40,8 @@ CROSS_CUTTING: set[str] = {
     # e.g. "core", "utils", "config"
 }
 
-# Packages that must never appear anywhere in this repo.
+# Packages that must never appear anywhere in this repo. A dotted name
+# ("google.cloud.storage") also covers its submodules.
 # Format: "package": "reason and what to use instead. See docs/decisions/NNN."
 FORBIDDEN_PACKAGES: dict[str, str] = {
     {{FORBIDDEN_PACKAGES_DICT}}
@@ -57,69 +67,99 @@ SKIP_DIRS: set[str] = {
 }
 
 
+def relative(filepath: Path) -> Path:
+    """Path from the repository root, so a directory above the repository that
+    happens to share a layer's name cannot place the file in that layer."""
+    try:
+        return filepath.resolve().relative_to(REPO_ROOT)
+    except ValueError:
+        return filepath
+
+
 def layer_of(filepath: Path) -> str | None:
-    for layer in LAYERS:
-        if layer in filepath.parts:
-            return layer
-    return None
+    return next((part for part in relative(filepath).parts[:-1] if part in LAYERS), None)
+
+
+def skipped(filepath: Path) -> bool:
+    return any(part in SKIP_DIRS for part in relative(filepath).parts)
 
 
 def collect_imports(filepath: Path) -> list[tuple[str, int]]:
+    """Every imported module as a dotted name with its line."""
     try:
-        tree = ast.parse(filepath.read_text())
-    except SyntaxError:
+        tree = ast.parse(filepath.read_text(encoding="utf-8"))
+    except (SyntaxError, UnicodeDecodeError, OSError):
         return []
     imports: list[tuple[str, int]] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
-            for alias in node.names:
-                imports.append((alias.name.split(".")[0], node.lineno))
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            imports.append((node.module.split(".")[0], node.lineno))
+            imports.extend((alias.name, node.lineno) for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            if node.module:
+                imports.append((node.module, node.lineno))
+            else:
+                # `from .. import db`: the names are the modules.
+                imports.extend((alias.name, node.lineno) for alias in node.names)
     return imports
+
+
+def matching_package(module: str, packages: dict) -> str | None:
+    return next((name for name in packages if module == name or module.startswith(name + ".")), None)
+
+
+def imported_layer(module: str) -> str | None:
+    """The layer `module` belongs to: its first dotted part that names a layer.
+    None for cross-cutting and third-party modules."""
+    for part in module.split("."):
+        if part in CROSS_CUTTING:
+            return None
+        if part in LAYERS:
+            return part
+    return None
 
 
 def check_file(filepath: Path) -> list[str]:
     violations: list[str] = []
     file_layer = layer_of(filepath)
 
-    for module_root, lineno in collect_imports(filepath):
+    for module, lineno in collect_imports(filepath):
 
         # Forbidden packages
-        if module_root in FORBIDDEN_PACKAGES:
+        forbidden = matching_package(module, FORBIDDEN_PACKAGES)
+        if forbidden:
             violations.append(
                 f"BOUNDARY VIOLATION {filepath}:{lineno}\n"
-                f"  Forbidden import: '{module_root}'\n"
-                f"  REMEDIATION: {FORBIDDEN_PACKAGES[module_root]}\n"
+                f"  Forbidden import: '{forbidden}'\n"
+                f"  REMEDIATION: {FORBIDDEN_PACKAGES[forbidden]}\n"
             )
             continue
 
         # Restricted packages
-        if module_root in RESTRICTED_PACKAGES:
-            rule = RESTRICTED_PACKAGES[module_root]
+        restricted = matching_package(module, RESTRICTED_PACKAGES)
+        if restricted:
+            rule = RESTRICTED_PACKAGES[restricted]
             if file_layer not in rule["allowed_layers"]:
                 violations.append(
                     f"BOUNDARY VIOLATION {filepath}:{lineno}\n"
-                    f"  '{module_root}' used in layer '{file_layer}', "
+                    f"  '{restricted}' used in layer '{file_layer}', "
                     f"only allowed in: {sorted(rule['allowed_layers'])}\n"
                     f"  REMEDIATION: {rule['remediation']}\n"
                 )
             continue
 
         # Layer boundary
-        if module_root in CROSS_CUTTING or module_root not in LAYERS:
-            continue
-        if file_layer is None:
+        target = imported_layer(module)
+        if target is None or file_layer is None:
             continue
 
-        imported_idx = LAYERS.index(module_root)
+        imported_idx = LAYERS.index(target)
         file_idx = LAYERS.index(file_layer)
 
         if imported_idx > file_idx:
-            allowed = LAYERS[:file_idx] + list(CROSS_CUTTING)
+            allowed = LAYERS[:file_idx] + sorted(CROSS_CUTTING)
             violations.append(
                 f"BOUNDARY VIOLATION {filepath}:{lineno}\n"
-                f"  '{file_layer}/' imports from '{module_root}/' (downstream).\n"
+                f"  '{file_layer}/' imports from '{target}/' (downstream).\n"
                 f"  Layer order: {' → '.join(LAYERS)}\n"
                 f"  '{file_layer}/' may only import from: {allowed}\n"
                 f"  REMEDIATION: Move the behaviour '{file_layer}/' needs into a "
@@ -132,12 +172,15 @@ def check_file(filepath: Path) -> list[str]:
 
 def main() -> int:
     if len(sys.argv) > 1:
-        files = [Path(f) for f in sys.argv[1:] if f.endswith(".py")]
+        # The same files are skipped whether named here or found by the scan,
+        # so the edit-time hook and CI agree.
+        files = [Path(f) for f in sys.argv[1:] if f.endswith(".py") and not skipped(Path(f))]
+        if not files:
+            # Saying "passed" for a file this checker cannot read would be a lie.
+            print("Architecture check: nothing to check (no Python source among the given files).")
+            return 0
     else:
-        files = [
-            f for f in Path(".").rglob("*.py")
-            if not any(skip in f.parts for skip in SKIP_DIRS)
-        ]
+        files = [f for f in REPO_ROOT.rglob("*.py") if not skipped(f)]
 
     all_violations: list[str] = []
     for f in sorted(files):

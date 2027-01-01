@@ -29,7 +29,7 @@ help:
 	@echo "  make sync            re-copy after a git pull; clobbers without prompt"
 	@echo "  make install-check   report status of each install dir"
 	@echo "  make uninstall       remove all three install dirs (prompts unless FORCE=1)"
-	@echo "  make test            run adapter and installer tests (npm ci first)"
+	@echo "  make test            run the script, scaffold and installer tests"
 	@echo ""
 	@echo "Codex must be restarted after install or sync to reload skill metadata."
 

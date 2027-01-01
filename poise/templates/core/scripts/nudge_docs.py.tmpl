@@ -2,15 +2,17 @@
 """
 Docs nudge for {{REPO_NAME}}.
 
-Called by per-agent Stop / session.idle hooks. Looks at uncommitted +
-staged changes on the current branch and flags work that touched many
-source files without updating docs.
+Called by per-agent Stop / session.idle hooks. Looks at what the current
+branch changed (commits since it left the default branch, plus staged,
+unstaged and untracked files) and flags work that touched many source files
+without updating docs. Pi has this reminder built in and does not call the
+script.
 
 Adapters print this output as a system reminder when the session ends.
 This is a NUDGE, not a gate — exit code is always 0.
 
 Heuristic (cheap, git-based):
-  - count source files changed since the branch diverged from origin/HEAD
+  - count source files changed on the branch, inside this harness root
   - count doc/spec/ADR/plan files changed in the same range
   - if source >= SOURCE_FLOOR and no doc files changed: nudge
 
@@ -22,8 +24,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _plans  # noqa: E402
+
 SOURCE_FLOOR = 4   # how many source files trigger the nudge
-SOURCE_EXTENSIONS = {".py", ".ts", ".tsx", ".go", ".rs", ".java", ".kt", ".rb"}
 DOC_PREFIXES = (
     "docs/",
     "AGENTS.md",
@@ -35,22 +39,20 @@ DOC_PREFIXES = (
 def _run(cmd: list[str]) -> str:
     try:
         return subprocess.run(
-            cmd, capture_output=True, text=True, check=False
+            cmd, cwd=_plans.project_dir(), capture_output=True, text=True,
+            encoding="utf-8", check=False,
         ).stdout
-    except FileNotFoundError:
+    except (OSError, ValueError):
         return ""
 
 
 def changed_files() -> list[str]:
-    # Range: branch divergence point → working tree. Fall back to HEAD diff
-    # if origin/HEAD is unknown (e.g. detached HEAD, no remote).
+    # Range: branch divergence point → working tree. Without origin/HEAD
+    # (no remote, or a clone that never set it) only the working tree counts.
+    # --relative keeps paths inside this harness root and relative to it.
     base = _run(["git", "merge-base", "HEAD", "origin/HEAD"]).strip()
-    if not base:
-        diff = _run(["git", "diff", "--name-only", "HEAD"])
-    else:
-        diff = _run(["git", "diff", "--name-only", f"{base}...HEAD"])
-    diff += "\n" + _run(["git", "diff", "--name-only"])           # unstaged
-    diff += "\n" + _run(["git", "diff", "--name-only", "--cached"])  # staged
+    diff = _run(["git", "diff", "--name-only", "--relative", base or "HEAD"])  # commits + staged + unstaged
+    diff += "\n" + _run(["git", "ls-files", "--others", "--exclude-standard"])  # untracked
     return sorted({line.strip() for line in diff.splitlines() if line.strip()})
 
 
@@ -62,7 +64,8 @@ def main() -> int:
     if not files:
         return 0
 
-    source = [f for f in files if Path(f).suffix in SOURCE_EXTENSIONS]
+    source = [f for f in files if Path(f).suffix.lower() in _plans.SOURCE_EXTENSIONS
+              and not f.startswith("docs/")]
     docs = [f for f in files if f.startswith(DOC_PREFIXES)]
 
     if len(source) < SOURCE_FLOOR or docs:
@@ -70,8 +73,8 @@ def main() -> int:
 
     sample = ", ".join(source[:3]) + ("…" if len(source) > 3 else "")
     print(
-        f"POISE_NUDGE: this session edited {len(source)} source files "
-        f"({sample}) but didn't touch any docs. Consider whether: "
+        f"POISE_NUDGE: this branch changes {len(source)} source files "
+        f"({sample}) and no docs. Consider whether: "
         f"docs/quality.md should record what was fixed; "
         f"docs/decisions/ needs a new ADR; "
         f"docs/exec-plans/active/<slug>.md needs an update; "

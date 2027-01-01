@@ -5,7 +5,8 @@ SessionStart harness brief for {{REPO_NAME}}.
 Printed into the agent's context at session start (Claude Code SessionStart,
 Codex SessionStart, OpenCode best-effort). This is the guarantee that the
 enforced rules and any active execution plan reach the agent's context —
-without it having to choose to open AGENTS.md.
+without it having to choose to open AGENTS.md. Pi keeps the plan state in its
+system prompt itself and does not call the script.
 
 - Rules are extracted from AGENTS.md at runtime (single source of truth — no
   generation-time duplication, so the brief cannot drift from AGENTS.md).
@@ -79,7 +80,7 @@ def extract_section(text: str, title: str) -> str | None:
 
 def rules_block() -> str | None:
     try:
-        text = (_plans.project_dir() / "AGENTS.md").read_text(errors="ignore")
+        text = (_plans.project_dir() / "AGENTS.md").read_text(encoding="utf-8", errors="ignore")
     except OSError:
         return None
     chunks: list[str] = []
@@ -100,7 +101,8 @@ def gc_block() -> str | None:
         return None
     if not findings:
         return None
-    lines = [f"Doc-gardening findings ({len(findings)}) — fix or acknowledge before unrelated work:"]
+    # Findings are context, not the task: the user's request comes first.
+    lines = [f"Doc-gardening findings ({len(findings)}) — fix the ones your task touches, mention the rest:"]
     lines.extend(findings[:MAX_GC_FINDINGS])
     if len(findings) > MAX_GC_FINDINGS:
         lines.append(f"- … {len(findings) - MAX_GC_FINDINGS} more; run `make gc` for all of them")

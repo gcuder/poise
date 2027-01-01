@@ -59,7 +59,7 @@ def main() -> int:
     if not source or not source.is_file():
         return 0
     try:
-        text = source.read_text(errors="ignore")
+        text = _okf.read_text(source)
         meta, body = _okf.split(text)
     except (OSError, ValueError):
         return 0
@@ -85,7 +85,7 @@ def main() -> int:
     dest = _okf.project_dir() / "docs" / "exec-plans" / "active" / f"{slug}.md"
     try:
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(_okf.join(out, body))
+        _okf.write_text(dest, _okf.join(out, body))
     except OSError as error:
         print(f"[poise] could not write active plan: {error}")
         return 0

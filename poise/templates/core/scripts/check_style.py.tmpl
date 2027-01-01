@@ -21,6 +21,8 @@ import re
 import sys
 from pathlib import Path
 
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
 # 1. File size ────────────────────────────────────────────────────────────────
 MAX_FILE_LINES: int = {{MAX_FILE_LINES}}   # e.g. 400
 
@@ -76,16 +78,55 @@ SOURCE_EXTENSIONS: set[str] = {{{SOURCE_EXTENSIONS_SET}}}
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
 
+def relative(filepath: Path) -> Path:
+    try:
+        return filepath.resolve().relative_to(REPO_ROOT)
+    except ValueError:
+        return filepath
+
+
+def skipped(filepath: Path) -> bool:
+    return any(part in SKIP_DIRS for part in relative(filepath).parts)
+
+
+def read_text(filepath: Path) -> str:
+    return filepath.read_text(encoding="utf-8", errors="ignore")
+
+
+def _glob_regex(glob: str) -> str:
+    """`**/` spans any number of directories, `*` and `?` stay inside one."""
+    out = ""
+    i = 0
+    while i < len(glob):
+        if glob.startswith("**/", i):
+            out += "(?:.*/)?"
+            i += 3
+        elif glob.startswith("**", i):
+            out += ".*"
+            i += 2
+        elif glob[i] == "*":
+            out += "[^/]*"
+            i += 1
+        elif glob[i] == "?":
+            out += "[^/]"
+            i += 1
+        else:
+            out += re.escape(glob[i])
+            i += 1
+    return out
+
+
 def _glob_match(filepath: Path, glob: str) -> bool:
-    # Match against repo-relative path so "schemas/**/*.py" works.
-    return any(
-        filepath.match(g) or str(filepath).endswith(g.replace("**/", "/"))
-        for g in [glob]
-    )
+    # Match the repository-relative path, so "schemas/**/*.py" covers
+    # schemas/a.py and schemas/x/y/a.py alike. A glob without a leading
+    # directory may also match below any directory ("routers/*.py").
+    path = relative(filepath).as_posix()
+    return re.fullmatch(f"(?:.*/)?{_glob_regex(glob)}", path) is not None
 
 
 def check_file_size(filepath: Path) -> list[str]:
-    line_count = sum(1 for _ in filepath.open("rb"))
+    with filepath.open("rb") as handle:
+        line_count = sum(1 for _ in handle)
     if line_count <= MAX_FILE_LINES:
         return []
     return [
@@ -101,7 +142,7 @@ def check_logging(filepath: Path) -> list[str]:
     if not BANNED_LOGGING_CALLS:
         return []
     violations: list[str] = []
-    text = filepath.read_text(errors="ignore")
+    text = read_text(filepath)
     for lineno, line in enumerate(text.splitlines(), start=1):
         # Ignore comments — best-effort, per-language strip is overkill here.
         stripped = line.split("#", 1)[0] if filepath.suffix == ".py" else line
@@ -134,7 +175,7 @@ def check_naming(filepath: Path) -> list[str]:
                 )
             continue
         # class / function name scan via regex (cheap, no AST round-trip):
-        text = filepath.read_text(errors="ignore")
+        text = read_text(filepath)
         kw = "class" if target == "class" else "def"
         decl_re = re.compile(rf"^\s*{kw}\s+([A-Za-z_][A-Za-z0-9_]*)", re.MULTILINE)
         for match in decl_re.finditer(text):
@@ -154,7 +195,7 @@ def check_component(filepath: Path) -> list[str]:
     if not COMPONENT_RULES:
         return []
     violations: list[str] = []
-    text = filepath.read_text(errors="ignore")
+    text = read_text(filepath)
     for rule in COMPONENT_RULES:
         if not _glob_match(filepath, rule["glob"]):
             continue
@@ -178,13 +219,13 @@ def check_file(filepath: Path) -> list[str]:
 
 def main() -> int:
     if len(sys.argv) > 1:
-        files = [Path(f) for f in sys.argv[1:] if Path(f).suffix in SOURCE_EXTENSIONS]
+        # The same files are skipped whether named here or found by the scan,
+        # so the edit-time hook and CI agree.
+        files = [Path(f) for f in sys.argv[1:]
+                 if Path(f).suffix in SOURCE_EXTENSIONS and Path(f).is_file() and not skipped(Path(f))]
     else:
-        files = [
-            f for f in Path(".").rglob("*")
-            if f.suffix in SOURCE_EXTENSIONS
-            and not any(skip in f.parts for skip in SKIP_DIRS)
-        ]
+        files = [f for f in REPO_ROOT.rglob("*")
+                 if f.suffix in SOURCE_EXTENSIONS and f.is_file() and not skipped(f)]
 
     all_violations: list[str] = []
     for f in sorted(files):

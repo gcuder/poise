@@ -48,7 +48,7 @@ def conformance_findings(docs: Path | None = None) -> list[str]:
     docs = docs or _okf.docs_dir()
     findings: list[str] = []
     for path in _okf.iter_concepts(docs):
-        text = path.read_text(errors="ignore")
+        text = _okf.read_text(path)
         try:
             meta, _ = _okf.split(text)
         except ValueError as error:
@@ -105,7 +105,7 @@ def _index_frontmatter_findings(path: Path, is_root: bool) -> list[str]:
 
 
 def _log_findings(path: Path) -> list[str]:
-    text = path.read_text(errors="ignore")
+    text = _okf.read_text(path)
     bad = [h for h in LOG_HEADING.findall(text) if not ISO_DATE.match(h.strip())]
     if not bad:
         return []
@@ -188,7 +188,7 @@ def _index_dirs(docs: Path) -> list[Path]:
 
 
 def _expected_index(index: Path, is_root: bool) -> str:
-    current = index.read_text(errors="ignore") if index.exists() else ""
+    current = _okf.read_text(index) if index.exists() else ""
     if _okf.LISTING_MARKER in current:
         intro = current.split(_okf.LISTING_MARKER, 1)[0].rstrip() + "\n\n"
     elif is_root:
@@ -211,7 +211,7 @@ def index_findings(docs: Path | None = None) -> list[str]:
             findings.append(
                 f"OKF_INDEX_MISSING: {_rel(index)}. REMEDIATION: run `make docs-index`."
             )
-        elif index.read_text(errors="ignore") != _expected_index(index, directory == docs):
+        elif _okf.read_text(index) != _expected_index(index, directory == docs):
             findings.append(
                 f"OKF_INDEX_STALE: {_rel(index)} — listing differs from the files "
                 "on disk. REMEDIATION: run `make docs-index`."
@@ -229,12 +229,12 @@ def write_indexes(docs: Path | None = None, only_existing: bool = False) -> list
     for directory in _index_dirs(docs):
         index = directory / "index.md"
         if only_existing and not (index.exists()
-                                  and _okf.LISTING_MARKER in index.read_text(errors="ignore")):
+                                  and _okf.LISTING_MARKER in _okf.read_text(index)):
             continue
         expected = _expected_index(index, directory == docs)
-        if not index.exists() or index.read_text(errors="ignore") != expected:
+        if not index.exists() or _okf.read_text(index) != expected:
             try:
-                index.write_text(expected)
+                _okf.write_text(index, expected)
                 written.append(index)
             except OSError:
                 continue
@@ -251,7 +251,7 @@ def stage_indexes(docs: Path | None = None) -> None:
     write_indexes(docs, only_existing=True)
     indexes = [str(d / "index.md") for d in _index_dirs(docs)
                if (d / "index.md").exists()
-               and _okf.LISTING_MARKER in (d / "index.md").read_text(errors="ignore")]
+               and _okf.LISTING_MARKER in _okf.read_text(d / "index.md")]
     if indexes:
         subprocess.run(["git", "add", "--", *indexes], cwd=docs.parent, check=False)
 
