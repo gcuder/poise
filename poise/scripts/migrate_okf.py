@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
 """
-Migrate a repo's docs/ from the pre-OKF poise format to an OKF v0.2 bundle.
+Migrate a repo's docs/ to an OKF v0.3 bundle: from the pre-OKF poise format, or
+from the v0.2 that poise 1.1 to 2.2 wrote.
 
-Runs from the poise skill against a target repo; it is a one-time upgrade tool,
-so it is not copied into generated repos. It uses the target repo's own
+Runs from the poise skill against a target repo; it is an upgrade tool, so it is not copied into generated repos. It uses the target repo's own
 scripts/_okf.py and scripts/check_okf.py: refresh those first (`poise.py upgrade`).
 
 Dry run by default: prints a unified diff and touches nothing. --apply writes.
-Idempotent: files that already have frontmatter with `type` are skipped, so a
-second --apply is a no-op.
+Idempotent: a second --apply is a no-op.
 
 What it does:
   - adds frontmatter to every concept (type inferred from its path, title from
@@ -18,6 +17,10 @@ What it does:
   - renames README.md → index.md under exec-plans/, product-specs/,
     references/ (git mv when tracked) and keeps their prose as the intro
   - creates docs/index.md (okf_version) and docs/exec-plans/log.md
+  - moves a decision's `decision_status` into OKF's `status`, and names what
+    replaced it in `superseded_by` when the text links to it. Only these lines
+    of the frontmatter change
+  - sets okf_version in docs/index.md
   - regenerates index.md listings, then prints the conformance report
 
 Migrated content is marked `generated.by: process:poise-migrate` with no
@@ -31,6 +34,7 @@ from __future__ import annotations
 
 import difflib
 import os
+import re
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -51,6 +55,8 @@ import _okf  # noqa: E402
 import check_okf  # noqa: E402
 
 INDEX_DIRS = ("exec-plans", "product-specs", "references")
+OLD_SPEC = "[OKF v0.2](https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/main/okf/SPEC.md)"
+NEW_SPEC = "[OKF v0.3](https://github.com/open-knowledge-format/open-knowledge-format/blob/main/SPEC.md)"
 
 
 def _rel(path: Path) -> str:
@@ -68,6 +74,35 @@ def _created_at(path: Path) -> str:
     return mtime.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _with_status(path: Path, old: str, meta: dict, body: str) -> str | None:
+    """The file with `decision_status` moved into `status`. None: the value is not one poise wrote."""
+    said = str(meta["decision_status"]).strip().lower()
+    status = _okf.DECISION_STATUS.get(said)
+    if status is None:
+        return None
+    if meta.get("status") == "deprecated":
+        status = "deprecated"
+    lines = [f"status: {status}\n"]
+    target = _okf.successor_in(body)
+    if status == "deprecated" and not meta.get("superseded_by") and target and _okf.resolve(path, target).is_file():
+        lines.append(f"superseded_by: {target}\n")
+    head = old[:len(old) - len(body)].splitlines(keepends=True)
+    at = next(n for n, line in enumerate(head) if re.match(r"decision_status\s*:", line))
+    kept = [line for line in head[:at] if not re.match(r"status\s*:", line)]
+    return "".join([*kept, *lines, *(line for line in head[at + 1:] if not re.match(r"status\s*:", line))]) + body
+
+
+def plan_index(docs: Path) -> tuple[str, str] | None:
+    """(old, new) of docs/index.md when it still names the older version."""
+    path = docs / "index.md"
+    if not path.is_file():
+        return None
+    old = path.read_text(errors="ignore")
+    new = re.sub(r"\A(---\n(?:(?!---).*\n)*?okf_version:\s*)[\"']?0\.[12][\"']?[ \t]*$", rf'\g<1>"{_okf.OKF_VERSION}"', old, count=1, flags=re.MULTILINE)
+    new = new.replace(OLD_SPEC, NEW_SPEC)
+    return (old, new) if new != old else None
+
+
 def plan_concepts(docs: Path) -> tuple[list[tuple[Path, str, str]], list[str]]:
     """[(path, old, new)] for concepts needing frontmatter, plus skip notes."""
     changes: list[tuple[Path, str, str]] = []
@@ -77,7 +112,7 @@ def plan_concepts(docs: Path) -> tuple[list[tuple[Path, str, str]], list[str]]:
             continue  # handled by plan_renames
         old = path.read_text(errors="ignore")
         try:
-            meta, _ = _okf.split(old)
+            meta, body = _okf.split(old)
         except ValueError as error:
             notes.append(f"SKIP: {_rel(path)} — unparseable frontmatter ({error}). "
                          "REMEDIATION: fix the YAML by hand, then rerun.")
@@ -86,6 +121,13 @@ def plan_concepts(docs: Path) -> tuple[list[tuple[Path, str, str]], list[str]]:
             if not str(meta.get("type", "")).strip():
                 notes.append(f"SKIP: {_rel(path)} — has frontmatter but no `type`. "
                              "REMEDIATION: add `type:` by hand.")
+            elif meta.get("decision_status"):
+                new = _with_status(path, old, meta, body)
+                if new is None:
+                    notes.append(f"SKIP: {_rel(path)} — decision_status is {meta['decision_status']!r}. "
+                                 "REMEDIATION: say it with `status` (draft, stable or deprecated) and remove the key.")
+                else:
+                    changes.append((path, old, new))
             continue
         rel = path.relative_to(docs).as_posix()
         if _okf.infer_type(rel) is None:
@@ -176,18 +218,22 @@ def main() -> int:
     log_text = completed_log(docs)
     root_index = docs / "index.md"
 
+    version = plan_index(docs)
+
     for path, old, new in changes:
         print(_diff(path, old, new), end="")
+    if version:
+        print(_diff(root_index, *version), end="")
     for readme, index, text in renames:
         print(_diff(readme, readme.read_text(errors="ignore"), text, index), end="")
     if log_text:
         print(f"+++ new file docs/exec-plans/log.md ({log_text.count('**Completion**')} entries)")
     if not root_index.exists():
-        print("+++ new file docs/index.md (okf_version 0.2)")
+        print("+++ new file docs/index.md (okf_version 0.3)")
     for note in notes:
         print(note)
 
-    pending = bool(changes or renames or log_text or not root_index.exists())
+    pending = bool(changes or version or renames or log_text or not root_index.exists())
     if not apply:
         if pending:
             print("\nDry run — nothing written. Rerun with --apply to migrate.")
@@ -197,6 +243,8 @@ def main() -> int:
 
     for path, _, new in changes:
         path.write_text(new)
+    if version:
+        root_index.write_text(version[1])
     for readme, index, text in renames:
         _git_mv(readme, index)
         index.write_text(text)

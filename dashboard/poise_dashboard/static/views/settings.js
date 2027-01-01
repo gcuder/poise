@@ -47,7 +47,7 @@ const SECTIONS = [
   { id: "project", title: "Project", fields: [
     { path: "repo_name", kind: "text", label: "Name" }, { path: "description", kind: "text", label: "What it does" },
     { path: "agents", kind: "several", label: "Agents", options: AGENTS },
-    { path: "docs.frontmatter", kind: "toggle", label: "Docs carry OKF frontmatter", hint: "Type, tags, trust and review dates. This dashboard uses them." },
+    { path: "docs.frontmatter", kind: "toggle", label: "Docs carry OKF frontmatter", hint: "Type, tags, status and check dates. This dashboard uses them." },
     ...[["run", "Run"], ["test", "Test"], ["lint", "Lint"], ["typecheck", "Check types"], ["format", "Format"], ["deploy", "Deploy"]].map(([key, label]) => ({ path: `commands.${key}`, kind: "text", mono: true, label }))] },
 ];
 

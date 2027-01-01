@@ -49,16 +49,15 @@ class Dashboard:
     def __init__(self, repo: Path | None, port: int = 0, view_only: bool = False) -> None:
         self.view_only = view_only
         self.projects = Projects(repo, view_only)
-        opened = repo and harness.present(repo) and self.projects.at(repo)
-        self.start = f"p/{opened.id}/" if opened else ""
         self.token = secrets.token_urlsafe(32)
         self.server = _Server(("127.0.0.1", port), type("Handler", (_Handler,), {"app": self}))
         self.port = self.server.server_address[1]
 
     @property
     def url(self) -> str:
-        # In the fragment, the token is never sent in a request line or a Referer.
-        return f"http://127.0.0.1:{self.port}/{self.start}#{self.token}"
+        # The list of projects, wherever it was started. In the fragment, the token
+        # is never sent in a request line or a Referer.
+        return f"http://127.0.0.1:{self.port}/#{self.token}"
 
     def serve(self) -> None:
         self.server.serve_forever(poll_interval=0.2)

@@ -1,7 +1,7 @@
 // Pieces that more than one view shows.
 
 import { el, icon, copier, plural } from "./dom.js";
-import { brief, href, progress, standing, TRUST } from "./model.js";
+import { brief, href, progress, standing } from "./model.js";
 
 export const head = (title, text, ...actions) => el("header", { class: "head" }, el("div", {}, el("h1", {}, title), text && el("p", { class: "lede" }, text)),
   actions.some(Boolean) && el("div", { class: "actions" }, actions));
@@ -16,15 +16,16 @@ export function state(plan) {
 /** One segment per step, so the length of the work is seen with its progress. */
 export function track(plan) {
   const { done, total } = progress(plan);
-  if (!total) return null;
-  const many = total > 20;
-  return el("span", { class: "track", role: "img", "aria-label": `${done} of ${plural(total, "step")} done` },
-    many ? [el("i", { class: "on", css: { flex: String(done) } }), el("i", { css: { flex: String(total - done) } })] : plan.steps.map((step) => el("i", { class: step.done ? "on" : "" })));
+  return total ? segments(plan.steps.map((step) => step.done), `${done} of ${plural(total, "step")} done`) : null;
+}
+/** The same for the criteria of a spec, the met ones first. */
+export const meter = (done, total, one, many) => segments(Array.from({ length: total }, (_, n) => n < done), `${done} of ${plural(total, one, many)} met`);
+function segments(each, label) {
+  const done = each.filter(Boolean).length, many = each.length > 20;
+  return el("span", { class: "track", role: "img", "aria-label": label },
+    many ? [el("i", { class: "on", css: { flex: String(done) } }), el("i", { css: { flex: String(each.length - done) } })] : each.map((on) => el("i", { class: on ? "on" : "" })));
 }
 export const steps = (plan) => { const { done, total } = progress(plan); return total ? `${done} of ${plural(total, "step")}` : "No steps yet"; };
-
-/** A ring that fills up with trust: empty, half, full. Always next to its words or a title. */
-export const ring = (trust) => el("i", { class: `ring ${trust}`, role: "img", "aria-label": TRUST[trust].label, title: TRUST[trust].label });
 
 /** What a script says, as a sentence. Only `code` is marked up: `__name__` is not bold here. */
 const sentence = (text) => text.replace(/^[a-z]/, (letter) => letter.toUpperCase()).replace(/\[((?:'[^']*'(?:, )?)+)\]/g, (_, list) => list.replaceAll("'", ""));

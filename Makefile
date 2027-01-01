@@ -35,7 +35,7 @@ help:
 	@echo "  make install-check   report status of each install dir"
 	@echo "  make uninstall       remove the command and all three install dirs (prompts unless FORCE=1)"
 	@echo "  make dashboard repo=/path/to/project"
-	@echo "                       see your projects in your browser (repo= opens one)"
+	@echo "                       see your projects in your browser (repo= adds one)"
 	@echo "  make test            run generator, adapter, installer and dashboard tests (npm ci first)"
 	@echo ""
 	@echo "Codex must be restarted after install or sync to reload skill metadata."
@@ -123,7 +123,7 @@ _copy:
 	@cp -R "$(SKILL_SRC)" "$(PI_DEST)"
 	@POISE_SRC="$(CURDIR)" sh install.sh --command
 
-# The project to open. Without one, the dashboard shows all projects it knows.
+# A project to add. The dashboard always opens on the list of all projects.
 repo ?=
 
 dashboard:

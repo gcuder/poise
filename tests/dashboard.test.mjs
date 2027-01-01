@@ -2,12 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { cp, mkdtemp, mkdir, readFile, writeFile, rm, realpath, utimes } from 'node:fs/promises';
 import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { request } from 'node:http';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { repo, generate, skill } from './fixtures.mjs';
 import { inline, parse } from '../dashboard/poise_dashboard/static/markdown.js';
-import { decided, join as joinWords, nameOf, register, resolve, split, story } from '../dashboard/poise_dashboard/static/model.js';
+import { choices, criteria, decided, href, join as joinWords, lifeOf, listed, nameOf, newest, numberOf, ordered, partsOf, register, relations, resolve, split, story, toCheck } from '../dashboard/poise_dashboard/static/model.js';
 
 // The dashboard's server in front of a generated repo. Plain HTTP plays the page.
 const MARKERS = ['POISE_AGENT', 'CLAUDECODE', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'CODEX_THREAD_ID', 'SSH_CONNECTION', 'CLAUDE_PROJECT_DIR'];
@@ -81,7 +82,8 @@ async function workspace(t, config = {}) {
       child.stdout.on('data', (chunk) => { text += chunk; const found = /http:\S+/.exec(text); if (found && text.includes('Ctrl-C')) done(found[0]); });
       child.on('close', () => fail(new Error(`the dashboard ended: ${errors}`)));
     });
-    const url = new URL(link), token = url.hash.slice(1), at = url.pathname;
+    // It opens on the projects. Calls without a leading / are for the repository of this workspace.
+    const url = new URL(link), token = url.hash.slice(1), at = `/p/${createHash('sha256').update(root).digest('hex').slice(0, 12)}/`;
     const call = (path, body, headers = {}) => new Promise((done, fail) => {
       const data = body && JSON.stringify(body);
       const req = request({ host: '127.0.0.1', port: url.port, path: path.startsWith('/') ? path : at + path, method: body ? 'POST' : 'GET',
@@ -97,7 +99,7 @@ async function workspace(t, config = {}) {
       req.end(data);
     });
     const stop = () => new Promise((done) => { child.on('exit', done); child.kill('SIGTERM'); });
-    return { call, text, at, port: url.port, stop };
+    return { call, text, at, opens: url.pathname, port: url.port, stop };
   };
   const git = (cwd, ...args) => {
     const done = spawnSync('git', ['-c', 'user.name=Mara', '-c', 'user.email=mara@example.com', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], { cwd, encoding: 'utf8' });
@@ -275,11 +277,56 @@ test('dashboard: a plan keeps its review rounds, approval and commits after it i
   assert.deepEqual([other.review.rounds, other.commits.length, Boolean(other.approved)], [[], 2, true]);
 });
 
+test('dashboard: specs and decisions say where they stand, in the words of OKF 0.3 and of older harnesses', async (t) => {
+  const w = await workspace(t), { call } = await w.start();
+  const write = (path, type, meta, body = 'Text.') => w.put(`docs/${path}`, `---\ntype: ${type}\ntitle: ${path.split('/').at(-1).slice(0, -3)}\ndescription: About it.\n${meta}\n---\n\n# Title\n\n${body}\n`);
+  const before = (await call('/api/projects?wait=1')).json.projects[0].checkouts[0].documents;
+  for (const [name, meta, body] of [
+    ['0101-plain', 'generated:\n  at: 2026-01-01T00:00:00Z'], ['0102-proposed', 'status: draft'], ['0103-gone', 'status: deprecated\nsuperseded_by: 0101-plain.md'],
+    ['0104-from-root', 'status: deprecated\nsuperseded_by: /decisions/0101-plain.md'], ['0105-old-gone', 'status: stable\ndecision_status: superseded', '> Superseded by [ADR 101](0101-plain.md): simpler.'],
+    ['0106-old-accepted', 'status: draft\ndecision_status: accepted'], ['0107-strange', 'status: parked'], ['0108-outside', 'status: deprecated\nsuperseded_by: ../../AGENTS.md'],
+    ['0109-still-stands', 'superseded_by: 0101-plain.md'], ['0110-nobody', 'stale_after: next spring'],
+  ]) await write(`decisions/${name}.md`, 'Decision', meta, body);
+  await write('product-specs/search.md', 'Product Spec', 'stale_after: "2020-01-01"\nsources:\n  - resource: https://example.com/a\n    title: The request\n  - https://example.com/b', 'See [it](../decisions/0101-plain.md).\n\n## Acceptance criteria\n\n- [x] one\n- [ ] two');
+  const repo = (await call('api/repository')).json, of = (name) => repo.documents.find((doc) => doc.path.includes(name)), says = (name) => lifeOf(of(name)).label;
+  assert.deepEqual(['0101', '0102', '0103', '0104', '0105', '0106', '0107', '0108', '0109', '0110', 'search.md'].map(says),
+    ['In force', 'Proposed', 'Replaced', 'Replaced', 'Replaced', 'In force', 'parked', 'No longer in force', 'In force', 'Check is due', 'Check is due']);
+  for (const name of ['0103', '0104', '0105']) assert.equal(of(name).superseded_by, 'docs/decisions/0101-plain.md', name);
+  assert.deepEqual(of('search.md').sources.map((item) => [item.resource, item.title]), [['https://example.com/a', 'The request'], ['https://example.com/b', '']]);
+  const met = criteria(of('search.md'));
+  assert.deepEqual([met.done, met.total], [1, 2]);
+
+  const about = relations(repo, of('0101')), paths = (docs) => docs.map((doc) => doc.path.replace(/^.*\//, '').slice(0, 4)).sort();
+  assert.deepEqual([paths(about.before), paths(about.specs), paths(about.decisions)], [['0103', '0104', '0105'], ['sear'], []], 'what it replaces is not listed twice');
+  assert.equal(relations(repo, of('0105')).next.path, 'docs/decisions/0101-plain.md');
+  assert.deepEqual(toCheck(repo, 'decisions').map(nameOf).sort(), ['0102-proposed', '0110-nobody']);
+  assert.equal(href(repo, 'docs/product-specs/search.md', 'x'), '#/specs/docs/product-specs/search.md?at=x');
+  // The list of projects counts like the pages do.
+  const { documents } = await until('the counts', async () => { const [checkout] = (await call('/api/projects?wait=1')).json.projects[0].checkouts; return checkout.documents.specs > before.specs && checkout; });
+  const current = (page) => listed(repo, page).filter((doc) => doc.standing !== 'deprecated').length;
+  assert.deepEqual(documents, { specs: current('specs'), decisions: current('decisions'), check: ['specs', 'decisions', 'docs'].flatMap((page) => toCheck(repo, page)).length });
+});
+
+test('dashboard: a decision starts with what was decided, and nothing of it gets lost', () => {
+  const doc = (body, more = {}) => ({ path: 'docs/decisions/0002-x.md', type: 'Decision', title: 'ADR 0002: X', description: 'The short of it.', body, extra: {}, generated: { at: '' }, ...more });
+  const titles = (given) => ordered(given).map((part) => part.title);
+  const whole = doc('# ADR 0002: X\n\nThe short of it.\n\n> Superseded by [ADR 3](0003-y.md).\n\nA remark.\n\n## Context\n\na\n\n## Decision\n\nb\n\n### Detail\n\nc\n\n## Notes\n\nd\n\n## Alternatives considered\n\ne\n\n## What not to do\n\n- f\n', { superseded_by: 'docs/decisions/0003-y.md' });
+  assert.deepEqual(titles(whole), ['', 'Decision', 'What not to do', 'Context', 'Notes', 'Alternatives considered']);
+  assert.deepEqual(partsOf(whole)[0].blocks.map((block) => block.text), ['A remark.'], 'the page says the description and the successor itself');
+  assert.deepEqual(titles(doc('# X\n\n## Context\n\na\n\n## Choice\n\nb\n')), ['Context', 'Choice'], 'without that section it stays as written');
+  assert.deepEqual([numberOf(whole), numberOf(doc('', { title: 'X' })), numberOf(doc('', { title: 'X', path: 'docs/decisions/x.md' }))], ['ADR 0002', 'ADR 0002', '']);
+  assert.equal(criteria(doc('## Acceptance criteria\n\n- [ ] a\n')), null, 'criteria belong to specs');
+  const at = (path, when) => doc('', { path, generated: { at: when } });
+  assert.deepEqual(newest([at('a/0002-b.md', '2026-01-01'), at('a/0010-c.md', '2026-01-01'), at('a/0001-a.md', '2026-02-01')]).map((item) => item.path), ['a/0001-a.md', 'a/0010-c.md', 'a/0002-b.md']);
+});
+
 test('dashboard: decisions are read from the plans', () => {
   const read = (body) => decided({ documents: [{ path: 'p.md', body }] }, { path: 'p.md' });
   const entries = read('# T\n\n## Decisions\n\n| Question | Choice | Why | Rejected |\n|---|---|---|---|\n| Where? | `pg` | Runs already | - |\n|  |  |  |  |\n\n## Steps\n\n| Question | Choice |\n|---|---|\n| no | no |\n\n## Decision log\n\n| Date | Decision | Rationale |\n|---|---|---|\n| 2026-01-02 | Later | Because |\n');
   assert.deepEqual(entries, [{ question: 'Where?', choice: '`pg`', why: 'Runs already', rejected: '', date: '', later: false }, { question: '', choice: 'Later', why: 'Because', rejected: '', date: '2026-01-02', later: true }]);
   assert.deepEqual(read('# T\n\n## Decisions\n\nNone.\n'), []);
+  const plan = (path) => ({ path, active: false }), body = '## Decisions\n\n| Question | Choice |\n|---|---|\n| Where? | pg |\n', written = (path, at) => ({ path, body, generated: { at } });
+  assert.deepEqual(choices({ plans: [plan('a.md'), plan('b.md')], documents: [written('a.md', '2026-01-01'), written('b.md', '2026-02-01')] }).map(({ plan }) => plan.path), ['b.md', 'a.md']);
 });
 
 // An agent's MCP server, with a browser that only writes down the links it is given.
@@ -359,13 +406,13 @@ test('dashboard: started by an agent, it only shows things', async (t) => {
 });
 
 test('dashboard: a worktree shows up by itself, with the plans that are its own', async (t) => {
-  const w = await workspace(t), { call, at } = await w.start(), tree = `${w.root}.trees/gift cards`, active = 'docs/exec-plans/active';
+  const w = await workspace(t), { call, at, opens } = await w.start(), tree = `${w.root}.trees/gift cards`, active = 'docs/exec-plans/active';
   for (const name of ['left-alone', 'worked-on', 'sent-here']) await w.put(`${active}/${name}.md`, PLAN);
   w.git(w.root, 'init', '-q', '-b', 'main'); w.git(w.root, 'add', '-A'); w.git(w.root, 'commit', '-qm', 'feat: the plans');
   const project = async () => { const { projects } = (await call('/api/projects?wait=1&free=1')).json; assert.equal(projects.length, 1); return projects[0]; };
   w.git(w.root, 'worktree', 'add', '-q', '-b', 'feature/gift-cards', tree);
   const [main, found] = await until('the worktree', async () => { const { checkouts } = await project(); return checkouts.length === 2 && checkouts; });
-  assert.equal(at, `/p/${main.id}/`);
+  assert.deepEqual([at, opens], [`/p/${main.id}/`, '/'], 'started in a repository, it still opens on the projects');
   assert.deepEqual([main.main, main.branch, main.harness, main.plans.length], [true, 'main', true, 3]);
   assert.deepEqual([found.main, found.branch, found.folder, found.path, found.harness, found.plans], [false, 'feature/gift-cards', 'gift cards', await realpath(tree), true, []]);
 
@@ -417,7 +464,7 @@ test('dashboard: projects are added, remembered and taken off the list', async (
   await mkdir(join(plain, 'src'), { recursive: true });
   const all = async (call) => (await call('/api/projects?wait=1')).json.projects, add = (call, path) => call('/api/projects/add', { path });
   const first = await w.start({}, []); // outside of any repository it opens on the list, which is empty
-  assert.equal(first.at, '/');
+  assert.equal(first.opens, '/');
   assert.deepEqual(await all(first.call), []);
   for (const [path, why] of [['', /full path/], ['shop', /full path/], [`${w.root}/nothing`, /no folder/], [plain, /not a git repository/]]) {
     const answer = await add(first.call, path);

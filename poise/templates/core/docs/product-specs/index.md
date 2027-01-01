@@ -1,7 +1,8 @@
 # Product Specs
 
 Feature specifications — written before implementation, updated if scope
-changes, never deleted after release (move to `archived/` instead).
+changes, never deleted after release. Set `status: deprecated` instead, and
+name the spec that replaces it in `superseded_by`.
 
 Each spec answers:
 - What problem does this solve?

@@ -28,8 +28,12 @@ MENTION = re.compile(r"(?<![\w/.-])docs/[\w./-]+\.md\b")
 NAMED = re.compile(r"((?:`[^`\s]+`(?:\s*,\s*and\s+|\s*,\s*|\s+and\s+)?)+)\s*(?:[:\u2014\u2013-]\s*)?(.*)")
 PATH = re.compile(r"(?!/|.*\.\.)[\w@.+*/\[\]{}-]+")
 SCHEME = re.compile(r"^[a-z][a-z0-9+.-]*:", re.IGNORECASE)
-KNOWN = {"type", "title", "description", "tags", "status", "decision_status", "resource", "affects", "generated",
-         "verified", "stale_after", "completed_at", "review"}
+KNOWN = {"type", "title", "description", "tags", "status", "decision_status", "superseded_by", "resource", "affects", "generated",
+         "verified", "stale_after", "completed_at", "review", "sources"}
+# A repository may have a harness from before OKF 0.3, where a decision said its state in `decision_status`
+# and named its successor only in the text. So both are read here, and not asked of its _okf.py.
+OLD_STATUS = {"proposed": "draft", "draft": "draft", "accepted": "stable", "rejected": "deprecated", "superseded": "deprecated", "deprecated": "deprecated"}
+SUCCESSOR = re.compile(r"^[>\s*_]*(?:superseded|replaced) by:?[\s*_]+\[[^\]]*\]\(<?([^)#\s>]+\.md)", re.IGNORECASE | re.MULTILINE)
 
 
 def text_of(value: object) -> str:
@@ -91,6 +95,40 @@ def links(path: Path, body: str) -> list[dict]:
     return [{"path": target, "exists": exists} for target, exists in found.items()]
 
 
+def standing(meta: dict) -> str:
+    """draft, stable or deprecated. Anything else is what the file says: no reader knows if that is current."""
+    status, old = text_of(meta.get("status")), OLD_STATUS.get(text_of(meta.get("decision_status")).lower(), "")
+    return "deprecated" if "deprecated" in (status, old) else old or status or "stable"
+
+
+def overdue(meta: dict) -> bool:
+    """A date that cannot be read does not count as in the future."""
+    given = text_of(meta.get("stale_after"))
+    return bool(given) and (_okf.is_stale(meta) or _okf.parse_time(given) is None)
+
+
+def successor(path: Path, meta: dict, body: str) -> str:
+    """The document that replaces a deprecated one, or "" when it names none in docs/."""
+    said = SUCCESSOR.search(body)
+    target = text_of(meta.get("superseded_by")) or (said.group(1) if said else "")
+    if standing(meta) != "deprecated" or not target or SCHEME.match(target):
+        return ""
+    docs, name = _okf.docs_dir().resolve(), unquote(target.split("#", 1)[0])
+    # Before OKF 0.3 a path without a leading / could also start at docs/.
+    for base in (docs,) if name.startswith("/") else (path.parent, docs):
+        found = (base / name.lstrip("/")).resolve()
+        if found.is_file() and found.is_relative_to(docs) and found != path.resolve():
+            return rel(found)
+    return ""
+
+
+def sources(meta: dict) -> list[dict]:
+    given = meta.get("sources")
+    found = [{"resource": item} if isinstance(item, str) else item for item in (given if isinstance(given, list) else [given])]
+    return [{key: text_of(item.get(key)) for key in ("resource", "title", "author", "last_modified")}
+            for item in found if isinstance(item, dict) and text_of(item.get("resource"))]
+
+
 def document(path: Path, last: dict[str, dict]) -> dict:
     raw = path.read_text(errors="replace")
     problem = ""
@@ -109,11 +147,10 @@ def document(path: Path, last: dict[str, dict]) -> dict:
         "title": text_of(meta.get("title")) or _okf.first_title(body) or path.stem,
         "description": text_of(meta.get("description")),
         "tags": texts(meta.get("tags")), "affects": texts(meta.get("affects")),
-        "status": text_of(meta.get("status")), "decision_status": text_of(meta.get("decision_status")),
+        "standing": standing(meta), "decision_status": text_of(meta.get("decision_status")), "superseded_by": successor(path, meta, body),
         "resource": text_of(meta.get("resource")),
         "generated": {"by": text_of(generated.get("by")), "at": text_of(generated.get("at"))},
-        "verified": [{"by": text_of(event.get("by")), "at": text_of(event.get("at"))} for event in _okf.verified_events(meta)],
-        "trust": _okf.trust_tier(meta), "stale_after": text_of(meta.get("stale_after")), "stale": _okf.is_stale(meta),
+        "sources": sources(meta), "stale_after": text_of(meta.get("stale_after")), "stale": overdue(meta),
         "completed_at": text_of(meta.get("completed_at")),
         "extra": {key: value for key, value in meta.items() if key not in KNOWN},
         "problem": problem, "changed": last.get(name), "links": links(path, body), "body": body,
@@ -210,13 +247,34 @@ def completed() -> list[Path]:
     return [path for path in sorted((REPO / "docs" / "exec-plans" / "completed").glob("*.md")) if path.name not in _okf.RESERVED]
 
 
+def counts() -> dict:
+    """How many specs and decisions are current, and how many documents need a look, as the pages count them."""
+    out = {"specs": 0, "decisions": 0, "check": 0}
+    docs = _okf.docs_dir()
+    for path in _okf.iter_markdown(docs):
+        name = path.relative_to(docs).as_posix()
+        if path.name in _okf.RESERVED or path.name == "template.md" or name.startswith("exec-plans/"):
+            continue
+        try:
+            meta = _okf.split(path.read_text(errors="replace"))[0] or {}
+        except ValueError:
+            meta = {}
+        kind, state = text_of(meta.get("type")) or _okf.infer_type(name), standing(meta)
+        if kind == "Exec Plan" or state == "deprecated":
+            continue
+        out["specs"] += kind == "Product Spec"
+        out["decisions"] += kind == "Decision"
+        out["check"] += overdue(meta) or (kind == "Decision" and state == "draft")
+    return out
+
+
 def summary(given: dict) -> dict:
     """What the lists over several worktrees say: the name, the open plans, and the finished ones
     that are asked for by name, or else the latest."""
     config, wanted = _config.load(), given.get("finished")
     finished = [brief(path, False) for path in completed() if wanted is None or path.stem in wanted]
     finished.sort(key=lambda plan: plan["completed_at"], reverse=True)
-    return {"name": text_of(config.get("repo_name")), "description": text_of(config.get("description")),
+    return {"name": text_of(config.get("repo_name")), "description": text_of(config.get("description")), "documents": counts(),
             "plans": [brief(path, True) for path in _plans.iter_active_plans()], "finished": finished if wanted is not None else finished[:8]}
 
 

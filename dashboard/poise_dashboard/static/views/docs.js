@@ -1,85 +1,71 @@
-// The library: every document by type, as a list or as a map of its links, and one document to read.
+// Specs, decisions and the other documents: a list, and the one you picked beside it.
 
-import { actor, contents, copier, copy, date, el, time } from "../dom.js";
-import { blocksOf, concepts, find, groupOf, grouped, href, linkedFrom, nameOf, TRUST } from "../model.js";
+import { date, el, icon, plural } from "../dom.js";
+import { choices, criteria, dated, find, grouped, href, lifeOf, listed, nameOf, newest, numberOf, planDoc } from "../model.js";
 import { plain } from "../markdown.js";
-import { empty, head, ring } from "../parts.js";
-import { show } from "../reader.js";
-import { map } from "./map.js";
+import { empty, meter } from "../parts.js";
+import { article } from "./document.js";
 
-const link = (query, change) => {
-  const next = new URLSearchParams(query);
-  for (const [key, value] of Object.entries(change)) if (value) next.set(key, value); else next.delete(key);
-  return `#/docs${next.size ? `?${next}` : ""}`;
+const KINDS = {
+  specs: { title: "Specs", seek: "Find in specs", none: "No specs yet.", how: "A spec says what one part of the product has to do, with criteria to tick off. Ask your agent to write one in docs/product-specs/.", groups: { current: "Current", draft: "Drafts", past: "Replaced" } },
+  decisions: { title: "Decisions", seek: "Find in decisions", none: "No decisions yet.", how: "A decision says what was chosen, why, and what not to do. Ask your agent to write one in docs/decisions/.", groups: { draft: "Proposed", current: "In force", past: "No longer in force" } },
+  docs: { title: "Docs", seek: "Find in docs", none: "No other documents yet.", how: "Guides and references in docs/ are listed here." },
 };
+// What the reader looks for stays while the page follows the files, and while they read one after another.
+const kept = Object.fromEntries(Object.keys(KINDS).map((page) => [page, { words: "", area: "", check: false }]));
 
-export function docs({ repo, query }) {
-  const all = concepts(repo), asMap = query.get("view") === "map", tag = query.get("tag"), trust = query.get("trust");
-  const fits = (doc) => (!tag || doc.tags.includes(tag)) && (!trust || (trust === "stale" ? doc.stale : doc.trust === trust && doc.type !== "Exec Plan" && doc.kind === "concept"));
-  const tags = new Map();
-  for (const doc of all) for (const name of doc.tags) tags.set(name, (tags.get(name) ?? 0) + 1);
-  const list = all.filter(fits), chip = (label, change, on, n) => el("a", { href: link(query, change), class: "filter", "aria-pressed": String(on), role: "button" }, label, n && el("small", {}, String(n)));
-  const common = [...tags].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])), shown = common.filter(([name], n) => n < 14 || name === tag);
+/** The text of a document to look in, made once. */
+const texts = new WeakMap();
+const textOf = (doc) => { if (!texts.has(doc)) texts.set(doc, `${doc.title} ${numberOf(doc)} ${doc.description} ${doc.tags.join(" ")} ${doc.path} ${doc.body}`.toLowerCase()); return texts.get(doc); };
 
-  return { title: "Docs", node: el("div", { class: "page" },
-    head("Docs", "What people and agents know about this repository.", el("div", { class: "switch", role: "group", "aria-label": "Show as" },
-      el("a", { href: link(query, { view: "" }), "aria-current": !asMap && "true" }, "List"), el("a", { href: link(query, { view: "map" }), "aria-current": asMap && "true" }, "Map"))),
-    el("div", { class: "filters" }, trust && chip(trust === "stale" ? "Past the review date" : TRUST[trust]?.label ?? trust, { trust: "" }, true),
-      shown.map(([name, n]) => chip(name, { tag: tag === name ? "" : name }, tag === name, n))),
-    asMap ? map(repo, all, tag || trust ? new Set(list.map((doc) => doc.path)) : null)
-      : list.length ? grouped(list).map((group) => el("section", { class: "block" }, el("div", { class: "title" }, el("h2", {}, group.name)), el("ul", { class: "shelf" }, group.docs.map((doc) => entry(repo, doc)))))
-        : empty("No document matches.", "", el("a", { href: "#/docs" }, "Show all documents"))) };
-}
-function entry(repo, doc) {
-  return el("li", {}, el("a", { href: href(repo, doc.path) },
-    el("div", {}, el("b", { class: doc.status === "deprecated" ? "past" : "" }, nameOf(doc)), el("p", { class: "sub" }, doc.description || (doc.kind === "entry" ? "What an agent reads first" : doc.path))),
-    el("div", { class: "facts" }, doc.status === "deprecated" && el("span", { class: "state" }, doc.decision_status || "deprecated"), doc.status === "draft" && doc.type !== "Exec Plan" && el("span", { class: "state" }, "draft"),
-      doc.stale && el("span", { class: "state late" }, "review due"), doc.kind === "concept" && el("span", { class: "trust" }, ring(doc.trust), TRUST[doc.trust].short), doc.changed && time(doc.changed.at))));
-}
+export function library(page, { repo }, path) {
+  const kind = KINDS[page], all = page === "docs" ? listed(repo, page) : newest(listed(repo, page)), made = page === "decisions" ? choices(repo) : [], sought = kept[page];
+  const picked = path ? find(repo, path) : null, first = picked || path ? picked : all.find((doc) => lifeOf(doc).check) ?? sorted(page, all)[0];
+  if (!all.length && !made.length && !path) return { title: kind.title, node: el("div", { class: "page narrow" }, el("header", { class: "head" }, el("h1", {}, kind.title)), empty(kind.none, kind.how)) };
 
-// ── one document ────────────────────────────────────────────────────────────
-
-export function read({ repo }, path) {
-  const doc = find(repo, path);
-  if (!doc) return { title: "Not found", node: el("div", { class: "page" }, empty("This document is not in the repository.", path, el("a", { href: "#/docs" }, "Show all documents"))) };
-  return { title: doc.title, node: el("div", { class: "page reading" }, el("article", {},
-    head(doc.title, doc.description), notices(doc), body(repo, doc)), aside(repo, doc)) };
-}
-
-export function notices(doc) {
-  const note = (...text) => el("p", { class: "notice" }, text);
-  return [
-    doc.problem && note("The frontmatter of this file cannot be read: ", doc.problem, "."),
-    doc.stale && note(`This was due for a review on ${date(doc.stale_after)}. It may no longer match the code. `,
-      copier("Copy a request for your agent", () => `Check ${doc.path} against the code and correct what is no longer true. Then set a new \`stale_after\` in its frontmatter.\n`, "Copied. Paste it to your agent.")),
-    doc.status === "deprecated" && note(doc.decision_status === "superseded" ? "Another decision replaced this one. It is kept for the history." : "No longer current. It is kept for the history."),
-  ];
-}
-/** The text without its first heading, which the page already shows. */
-export function body(repo, doc, leave = () => false) {
-  const blocks = blocksOf(doc).filter((block, n, all) => !(block.kind === "heading" && block.level === 1 && all.findIndex((item) => item.kind === "heading") === n) && !leave(block));
-  return el("div", { class: "prose" }, show(blocks, { repo, path: doc.path }));
+  const areas = [...new Set(all.flatMap((doc) => doc.tags))].sort((a, b) => a.localeCompare(b)), due = all.filter((doc) => lifeOf(doc).check).length, list = el("div", {}), count = el("p", { class: "hidden", role: "status" });
+  if (!areas.includes(sought.area)) sought.area = "";
+  if (!due) sought.check = false;
+  function draw() {
+    const wanted = sought.words.toLowerCase().split(/\s+/).filter(Boolean), has = (text) => wanted.every((word) => text.includes(word)), narrowed = wanted.length > 0 || sought.area || sought.check;
+    const found = all.filter((doc) => (!sought.area || doc.tags.includes(sought.area)) && (!sought.check || lifeOf(doc).check) && has(textOf(doc)));
+    const small = sought.area || sought.check ? [] : made.filter(({ plan, entry }) => !wanted.length || has(plain([planDoc(repo, plan).title, entry.question, entry.choice, entry.why, entry.rejected].join(" ")).toLowerCase()));
+    list.replaceChildren(...[sections(page, found).map(([title, docs]) => [title && el("h2", {}, title, " ", el("small", {}, String(docs.length))), el("ul", {}, docs.map((doc) => row(repo, page, doc, doc === first)))]),
+      !found.length && !small.length && el("p", { class: "none" }, narrowed ? "Nothing matches." : kind.none), smaller(repo, small, wanted.length > 0)].flat(3).filter(Boolean));
+    count.textContent = narrowed ? `${plural(found.length + small.length, "result")}` : "";
+  }
+  const change = (what) => { Object.assign(sought, what); draw(); };
+  const input = el("input", { id: "sought", type: "search", class: "find", placeholder: kind.seek, "aria-label": kind.seek, value: sought.words, autocomplete: "off", spellcheck: false, oninput: () => change({ words: input.value }) });
+  const only = due > 0 && el("button", { type: "button", id: "only", "aria-pressed": String(sought.check), onclick: () => { change({ check: !sought.check }); only.setAttribute("aria-pressed", String(sought.check)); } }, `${due} to check`);
+  draw();
+  return { title: path && picked ? nameOf(picked) : kind.title, node: el("div", { class: `pane${path ? " picked" : ""}` },
+    el("section", { class: "list", "aria-label": kind.title }, el("header", {}, el("h1", {}, kind.title)),
+      el("div", { class: "tools" }, input, (areas.length > 1 || only) && el("div", {}, areas.length > 1 && el("select", { id: "area", "aria-label": "Area", onchange: (event) => change({ area: event.target.value }) },
+        el("option", { value: "" }, "All areas"), areas.map((name) => el("option", { value: name, selected: name === sought.area }, name))), only)), count, list),
+    el("section", { class: "doc", id: "doc", tabIndex: -1, "aria-label": "Document" }, el("a", { class: "up", href: `#/${page}` }, icon("back"), kind.title),
+      first ? article(repo, first) : path ? empty("This document is not in the repository.", path) : empty(kind.none, kind.how))) };
 }
 
-export function aside(repo, doc, ...extra) {
-  const from = linkedFrom(repo, doc.path), to = doc.links.map((item) => find(repo, item.path)).filter((item) => item && ["concept", "entry"].includes(item.kind) && !from.includes(item)), broken = doc.links.filter((item) => !item.exists);
-  const fact = (name, ...value) => value.some(Boolean) && [el("dt", {}, name), el("dd", {}, value)];
-  const last = doc.verified.toSorted((a, b) => b.at.localeCompare(a.at))[0];
-  const links = (name, list) => list.length > 0 && el("div", { class: "links" }, el("h2", {}, name), list.map((item) => el("a", { href: href(repo, item.path) }, nameOf(item), el("small", {}, groupOf(item).replace(/s$/, "")))));
-  return el("aside", {},
-    contents(blocksOf(doc).filter((block) => block.kind === "heading" && (block.level === 2 || block.level === 3)).map((block) => ({ id: block.id, text: plain(block.text), level: block.level }))),
-    extra,
-    el("div", { class: "about" }, el("h2", {}, "About this page"), el("dl", {},
-      doc.kind === "concept" && fact("Trust", ring(doc.trust), " ", TRUST[doc.trust].label, last && el("small", {}, `${actor(last.by)}, `, time(last.at))),
-      fact("Written by", doc.generated.by && actor(doc.generated.by), doc.generated.at && el("small", {}, time(doc.generated.at))),
-      fact("Changed", doc.changed && time(doc.changed.at), doc.changed && el("small", {}, doc.changed.subject)),
-      fact("Review by", doc.stale_after && date(doc.stale_after)),
-      fact("Decision", doc.decision_status),
-      fact("Affects", doc.affects.join(", ")),
-      /^https?:\/\//.test(doc.resource) && fact("Source", el("a", { href: doc.resource, target: "_blank", rel: "noopener noreferrer" }, doc.resource.replace(/^https?:\/\//, ""))),
-      Object.entries(doc.extra).filter(([, value]) => typeof value === "string" && value).map(([key, value]) => fact(key.replaceAll("_", " "), value)),
-      fact("File", el("button", { type: "button", class: "file", title: "Copy the path", onclick: () => copy(doc.path, "Path copied.") }, doc.path)),
-      doc.tags.length > 0 && fact("Tags", el("span", { class: "tags" }, doc.tags.map((tag) => el("a", { href: `#/docs?tag=${encodeURIComponent(tag)}` }, tag)))))),
-    links("Linked from", from), links("Links to", to),
-    broken.length > 0 && el("div", { class: "links" }, el("h2", {}, "Broken links"), broken.map((item) => el("span", { class: "missing" }, item.path))));
+function sections(page, docs) {
+  if (page === "docs") return grouped(docs).map((group) => [group.name, group.docs]);
+  const groups = Map.groupBy(docs, (doc) => { const { key, label } = lifeOf(doc); return key === "due" ? (doc.standing === "draft" ? "draft" : "current") : key === "unknown" ? label : key; }), names = KINDS[page].groups;
+  return [...Object.keys(names), ...[...groups.keys()].filter((key) => !(key in names)).sort()].filter((key) => groups.has(key)).map((key) => [names[key] ?? `Status “${key}”`, groups.get(key)]);
+}
+const sorted = (page, docs) => sections(page, docs).flatMap(([, list]) => list);
+
+function row(repo, page, doc, here) {
+  const life = lifeOf(doc), met = page === "specs" && life.key !== "past" && criteria(doc), next = doc.superseded_by && find(repo, doc.superseded_by);
+  const below = next ? `Now: ${nameOf(next)}` : page === "docs" ? plain(doc.description) || (doc.kind === "entry" ? "What an agent reads first" : "") : [numberOf(doc), dated(doc) && date(dated(doc))].filter(Boolean).join(", ");
+  return el("li", {}, el("a", { href: href(repo, doc.path), "aria-current": here && "page", class: life.key === "past" ? "past" : "" },
+    el("span", { class: "top" }, el("b", {}, nameOf(doc)), life.key === "due" && el("span", { class: "state late" }, life.label)),
+    met ? el("span", { class: "meter" }, meter(met.done, met.total, "criterion", "criteria"), el("small", {}, `${met.done} of ${met.total}`)) : below && el("small", {}, below)));
+}
+
+/** What was chosen inside plans: not worth a document of its own, but worth finding again. */
+function smaller(repo, made, open) {
+  if (!made.length) return null;
+  const list = el("ul", {}), fill = () => { if (!list.childNodes.length) list.append(...made.map(({ plan, entry }) => el("li", {}, el("a", { href: href(repo, plan.path, entry.later ? "decision-log" : "decisions") },
+    el("b", {}, plain(entry.choice || entry.question)), el("small", {}, [entry.choice && plain(entry.question), `Plan: ${planDoc(repo, plan).title}`].filter(Boolean).join(" · ")))))); };
+  if (open) fill();
+  return el("details", { open, ontoggle: (event) => event.target.open && fill() }, el("summary", {}, "Smaller choices, made in plans ", el("small", {}, String(made.length))), list);
 }

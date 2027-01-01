@@ -2,19 +2,20 @@
 
 import { el, follow, icon } from "./dom.js";
 import { get, here, loadSheets } from "./api.js";
-import { concepts, docFindings, findings, grouped, href, nameOf, standing } from "./model.js";
+import { branchOf, docFindings, findings, standing, toCheck, waiting, worktreesOf, yours } from "./model.js";
 import { openPalette } from "./palette.js";
 import { overview } from "./views/overview.js";
-import { docs, read } from "./views/docs.js";
+import { library } from "./views/docs.js";
 import { plan, plans } from "./views/plans.js";
-import { adding, chooser, closeChooser, projects } from "./views/projects.js";
+import { adding, pageOf, projects } from "./views/projects.js";
 import { quality } from "./views/quality.js";
 import { settings, unsaved } from "./views/settings.js";
 
-const PAGES = [["", "Overview", "overview"], ["docs", "Docs", "docs"], ["plans", "Plans", "plans"], ["quality", "Quality", "quality"], ["settings", "Settings", "settings"]];
+const PAGES = [["", "Overview", "overview"], ["specs", "Specs", "specs"], ["decisions", "Decisions", "decisions"], ["plans", "Plans", "plans"], ["docs", "Docs", "docs"], ["quality", "Quality", "quality"], ["settings", "Settings", "settings"]];
 const at = (id) => document.getElementById(id);
 const store = { projects: [], view_only: false, repo: null, quality: null, problem: "", checking: false, checked: 0, lost: "", refresh, check, look };
-let shown = "", folded = new Set(JSON.parse(localStorage.getItem("poise-folded") ?? "[]"));
+let shown = "";
+const tops = {}; // how far each list was scrolled
 
 // ── loading ─────────────────────────────────────────────────────────────────
 
@@ -64,10 +65,10 @@ async function look() {
   if (asked === null || !show || show.at === asked || !free()) return;
   if (show.id === here) location.hash = to; else location.assign(`/p/${show.id}/${to}`);
 }
-/** Something changed in another worktree. Only the list of all their plans shows more of it than the side does. */
+/** Something changed in another worktree or project. */
 function others() {
-  const { page, rest, query } = route();
-  if (page === "plans" && !rest.length && query.get("view") === "all") render({ keep: true }); else drawSide(route());
+  const { page, rest } = route();
+  if (!page || (page === "plans" && !rest.length)) render({ keep: true }); else drawSide(route());
 }
 function lost(why) {
   if (store.lost === why) return;
@@ -103,8 +104,7 @@ function route() {
 }
 function view({ page, rest, query }) {
   const context = { ...store, query };
-  if (page === "docs") return docs(context);
-  if (page === "read") return read(context, rest.join("/"));
+  if (["specs", "decisions", "docs"].includes(page)) return library(page, context, rest.join("/"));
   if (page === "plans") return rest.length ? plan(context, rest[0], rest[1] === "review") : plans(context);
   if (page === "quality") return quality(context);
   if (page === "settings") return settings(context);
@@ -121,14 +121,21 @@ function render({ keep = false } = {}) {
   const same = keep && key === shown;
   // A review keeps itself up to date, and a form is the person's until they save it.
   if (same && main.firstElementChild?.dataset.live !== undefined) return;
-  const top = main.scrollTop, focus = same && document.activeElement?.id;
+  const top = main.scrollTop, doc = at("doc")?.scrollTop ?? 0, focus = same && document.activeElement?.id, row = document.activeElement?.closest(".list li") && shown.split("/")[1] === where.page;
+  const before = main.querySelector(".list");
+  if (before?.offsetParent) tops[shown.split("/")[1]] = Math.max(before.scrollTop, main.scrollTop); // on a phone the page scrolls, not the list
   const { title, node } = here ? view(where) : projects(store);
   document.title = [title, here ? store.repo.config.repo_name : "Poise"].filter(Boolean).join(" · ");
   main.replaceChildren(node);
-  main.scrollTop = same ? top : 0;
+  const list = main.querySelector(".list"), from = shown.split("/")[1] === where.page ? tops[where.page] ?? 0 : 0;
+  main.scrollTop = same ? top : list?.offsetParent && !where.rest.length ? from : 0;
+  if (list) { list.scrollTop = from; if (same) at("doc").scrollTop = doc; else list.querySelector("[aria-current]")?.scrollIntoView({ block: "nearest" }); }
   if (focus) at(focus)?.focus({ preventScroll: true });
   if (!same && where.query.get("at")) requestAnimationFrame(() => at(where.query.get("at"))?.scrollIntoView({ block: "start" }));
-  if (!same && shown) main.focus({ preventScroll: true });
+  if (!same && shown) {
+    main.focus({ preventScroll: true });
+    if (row) list?.querySelector("[aria-current]")?.focus({ preventScroll: true }); // so that Tab goes on from the row that was picked
+  }
   shown = key;
   follow(main);
 }
@@ -145,31 +152,31 @@ function drawBar() {
 const search = () => openPalette(store.repo, store.projects);
 const mark = () => el("img", { src: "/mark.svg", alt: "", width: 22, height: 22 });
 
-function drawSide({ page, rest }) {
+function drawSide({ page }) {
   const side = at("side"), top = side.scrollTop, { repo } = store, key = /mac|iphone|ipad/i.test(navigator.platform) ? "⌘K" : "Ctrl K";
-  const counts = { plans: repo.plans.filter((item) => standing(item).yours).length, quality: findings(store.quality).length + docFindings(store.quality).length };
-  const reading = page === "read" ? rest.join("/") : "", current = page === "read" ? null : page;
-  const list = grouped(concepts(repo).filter((doc) => doc.type !== "Exec Plan"));
+  const counts = { plans: repo.plans.filter((item) => standing(item).yours).length + waiting(store.projects, here).length, quality: findings(store.quality).length + docFindings(store.quality).length,
+    ...Object.fromEntries(["specs", "decisions", "docs"].map((name) => [name, toCheck(repo, name).length])) };
+  const says = { plans: "Waiting for you", quality: "Findings" }, trees = worktreesOf(store.projects, here), chosen = document.activeElement?.id;
+  const elsewhere = store.projects.flatMap((project) => project.checkouts).filter((item) => !trees.includes(item)).flatMap(yours).length;
   side.replaceChildren(
-    chooser(store, mark()),
+    el("a", { href: "/", class: "back" }, icon("back"), el("span", {}, "All projects"), elsewhere > 0 && el("span", { class: "count yours", title: "Plans waiting for you in other projects" }, String(elsewhere))),
+    el("div", { class: "place" }, el("a", { href: "#/" }, repo.config.repo_name || "This project"), trees.length > 1 ? el("select", { id: "tree", "aria-label": "Worktree", onchange: (event) => {
+      const to = trees.find((item) => item.id === event.target.value);
+      event.target.value = here; // right again when the person stays, because of unsaved settings
+      location.assign(`${pageOf(to)}#/${page}`); // the same page, there
+    } }, trees.map((item) => el("option", { value: item.id, selected: item.id === here }, `${branchOf(item)}${yours(item).length ? ` (${yours(item).length} to review)` : ""}`))) : repo.branch && el("small", {}, repo.branch)),
     el("button", { type: "button", class: "seek", onclick: search }, icon("search"), el("span", {}, "Search"), el("kbd", {}, key)),
-    el("ul", { class: "pages" }, PAGES.map(([path, name, sign]) => el("li", {}, el("a", { href: `#/${path}`, "aria-current": path === current && "page" }, icon(sign), el("span", {}, name),
-      counts[path] > 0 && el("span", { class: `count${path === "plans" ? " yours" : ""}`, title: path === "plans" ? "Waiting for you" : "Findings" }, String(counts[path])),
+    el("ul", { class: "pages" }, PAGES.map(([path, name, sign]) => el("li", {}, el("a", { href: `#/${path}`, "aria-current": path === page && "page" }, icon(sign), el("span", {}, name),
+      counts[path] > 0 && el("span", { class: `count${path === "plans" ? " yours" : path === "quality" ? "" : " late"}`, title: says[path] ?? "To check" }, String(counts[path])),
       path === "settings" && unsaved() && el("span", { class: "dot", role: "img", "aria-label": "Unsaved changes", title: "Unsaved changes" }))))),
-    el("div", { class: "library" }, list.map((group) => el("details", { open: !folded.has(group.name), ontoggle: (event) => fold(group.name, !event.target.open) },
-      el("summary", {}, group.name), el("ul", {}, group.docs.map((doc) => el("li", {}, el("a", { href: href(repo, doc.path), "aria-current": doc.path === reading && "page", title: doc.description },
-        el("span", {}, nameOf(doc)), doc.stale && el("i", { class: "due", role: "img", "aria-label": "Past its review date", title: "Past its review date" })))))))),
     el("footer", {}, repo.config.poise_version && `Poise ${repo.config.poise_version}`, repo.view_only && el("span", { title: "An agent started this dashboard. Run poise yourself to decide and to change settings." }, "View only")));
   side.scrollTop = top;
+  if (chosen === "tree") at("tree")?.focus({ preventScroll: true });
 }
 function drawLost() {
   document.querySelector("#lost")?.remove();
   if (store.lost) document.body.append(el("div", { id: "lost", role: "alert" }, store.lost === "stopped" ? "The dashboard has stopped, so this page no longer updates. Start it again in your terminal."
     : ["This worktree is no longer there. ", el("a", { href: "/" }, "All projects")]));
-}
-function fold(name, closed) {
-  if (closed) folded.add(name); else folded.delete(name);
-  localStorage.setItem("poise-folded", JSON.stringify([...folded]));
 }
 
 function broken(error) {
@@ -180,17 +187,17 @@ function broken(error) {
 
 // ── events ──────────────────────────────────────────────────────────────────
 
-addEventListener("hashchange", () => { document.body.classList.remove("menu"); closeChooser(); if (store.repo) render(); });
+addEventListener("hashchange", () => { document.body.classList.remove("menu"); if (store.repo) render(); });
 addEventListener("poise:redraw", () => store.repo && drawSide(route()));
 addEventListener("keydown", (event) => {
   if (here && !store.repo) return;
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName);
   if ((event.key === "k" && (event.metaKey || event.ctrlKey)) || (event.key === "/" && !typing)) { event.preventDefault(); search(); }
-  if (event.key === "Escape") { closeChooser(); document.body.classList.remove("menu"); drawBar(); }
+  if (event.key === "Escape") { document.body.classList.remove("menu"); drawBar(); }
 });
 addEventListener("beforeunload", (event) => { if (unsaved()) event.preventDefault(); });
 at("main").addEventListener("scroll", () => follow(at("main")), { passive: true });
-at("main").addEventListener("click", () => { closeChooser(); if (document.body.classList.contains("menu")) { document.body.classList.remove("menu"); drawBar(); } });
+at("main").addEventListener("click", () => { if (document.body.classList.contains("menu")) { document.body.classList.remove("menu"); drawBar(); } });
 document.querySelector(".skip").addEventListener("click", (event) => { event.preventDefault(); at("main").focus(); });
 
 loadSheets().then(start).then(watch, broken);

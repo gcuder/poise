@@ -1,7 +1,7 @@
 """Open the dashboard for your repositories and their worktrees.
 
-    poise                   the repo you are in, or else all your projects
-    poise path/to/repo      this one. It is remembered as a project
+    poise                   all your projects, from any folder
+    poise path/to/repo      the same, and this one is remembered as a project
     poise --no-browser      print the link only, e.g. over SSH
     poise --port 4517       use a fixed port
 
@@ -32,7 +32,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(prog="poise", description="See your Poise repositories in your browser.",
                                      formatter_class=argparse.RawDescriptionHelpFormatter,
                                      epilog="other commands:\n" + "\n".join(f"  poise {name:<14} {about}" for name, about in commands.ABOUT.items()))
-    parser.add_argument("repo", nargs="?", default="", help="the repository (default: the one you are in, or else all your projects)")
+    parser.add_argument("repo", nargs="?", default="", help="a repository to add to your projects (default: the one you are in, if it has a harness)")
     parser.add_argument("--port", type=int, default=0, help="a fixed port (default: any free one)")
     parser.add_argument("--no-browser", action="store_true", help="print the link and do not open it")
     parser.add_argument("--version", action="version", version=f"poise {__version__}")
@@ -51,7 +51,7 @@ def main() -> int:
               'Open the repository in your agent and say "generate harness for this repo", then try again.', file=sys.stderr)
         return 1
     if not args.repo and not (repo and harness.present(repo)):
-        repo = None  # run anywhere else, it shows the projects and adds none
+        repo = None  # nothing to remember
     try:
         dashboard = Dashboard(repo, args.port, view_only=agent)
     except OSError as error:
@@ -59,7 +59,7 @@ def main() -> int:
         return 1
 
     opened = not args.no_browser and not os.environ.get("SSH_CONNECTION") and _open(dashboard.url)
-    print(f"Dashboard for {repo.name if repo else 'your projects'}{' (view only, because an agent started it)' if agent else ''}:\n\n  {dashboard.url}\n")
+    print(f"Dashboard for {repo.name if agent else 'your projects'}{' (view only, because an agent started it)' if agent else ''}:\n\n  {dashboard.url}\n")
     if os.environ.get("SSH_CONNECTION"):
         print(f"From your own machine, forward the port first: ssh -L {dashboard.port}:127.0.0.1:{dashboard.port} <this host>\n")
     print("It is open." if opened else "Open the link in your browser.", "Press Ctrl-C to stop.", flush=True)

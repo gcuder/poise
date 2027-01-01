@@ -15,7 +15,7 @@ const MIGRATE = join(repo, 'poise/scripts/migrate_okf.py');
 async function loose(source, values = {}) {
   const text = await readFile(source, 'utf8');
   return text
-    .replace(/\{\{proposed \| accepted \| superseded\}\}/g, 'accepted')
+    .replace(/\{\{draft \| stable\}\}/g, 'stable')
     .replace(/\{\{([A-Z_]+)\}\}/g, (_, name) => values[name] ?? `filled-${name.toLowerCase()}`);
 }
 
@@ -85,7 +85,7 @@ test('a freshly generated docs/ tree is a conformant OKF bundle', async (t) => {
     assert.match(await w.read(`docs/${doc}.md`), /^---\n[\s\S]*\ntags: \[filled-tags\]\n[\s\S]*?\n---\n/, doc);
   }
   const root = await w.read('docs/index.md');
-  assert.match(root, /^---\nokf_version: "0.2"\n---/);
+  assert.match(root, /^---\nokf_version: "0.3"\n---/);
   assert.match(root, /- \[Architecture\]\(architecture.md\) — Layer model/);
   assert.match(root, /- \[decisions\/\]\(decisions\/index.md\)/);
   assert.match(await w.read('docs/references/index.md'), /^# References[\s\S]*External pointers[\s\S]*<!-- okf:listing -->/);
@@ -119,6 +119,9 @@ print(json.dumps({
   "machine": _okf.trust_tier({"verified": [{"by": "ci/1.0", "at": "x"}]}),
   "none": _okf.trust_tier({}), "stale": _okf.is_stale(meta),
   "fresh": _okf.is_stale({"stale_after": "2999-01-01T00:00:00Z"}),
+  "unreadable": _okf.is_stale({"stale_after": "next spring"}), "undated": _okf.is_stale({"stale_after": ""}),
+  "rewritten": _okf.trust_tier({**meta, "generated": {"by": "poise/1.1.0", "at": "2026-02-02T00:00:00Z"}}),
+  "partial": _okf.trust_tier({"verified": [{"by": "human:dev@example.com"}]}),
 }))`));
   assert.equal(out.same, true);
   assert.deepEqual(out.tags, ['finance', 'kpi']);
@@ -130,6 +133,9 @@ print(json.dumps({
   assert.equal(out.none, 'unverified');
   assert.equal(out.stale, true);
   assert.equal(out.fresh, false);
+  assert.deepEqual([out.unreadable, out.undated], [true, false], 'a date nobody can read is not in the future');
+  assert.equal(out.rewritten, 'unverified', 'nobody confirmed the text that came later');
+  assert.equal(out.partial, 'unverified');
 });
 
 test('approved plan is captured as a human-verified draft exec plan', async (t) => {
@@ -373,14 +379,15 @@ test('legacy docs migrate to OKF: dry run is read-only, apply is conformant and 
   assert.match(done, /status: stable\n/);
   assert.match(done, /completed_at: 2026-02-10T00:00:00Z/);
   const adr = await w.read('docs/decisions/001-no-orm.md');
-  assert.match(adr, /decision_status: superseded\nstatus: deprecated\n/);
+  assert.match(adr, /\nstatus: deprecated\n/);
+  assert.doesNotMatch(adr, /decision_status/);
   assert.match(adr, /at: 2025-05-01T00:00:00Z/);
   assert.match(await w.read('docs/architecture.md'), /^---\ntype: Architecture\n[\s\S]*at: \d{4}-\d{2}-\d{2}T/);
   assert.match(await w.read('docs/exec-plans/index.md'), /^# Execution Plans\n\nPlans are first-class repository artifacts.\n\n<!-- okf:listing -->/);
   await assert.rejects(stat(join(w.root, 'docs/exec-plans/README.md')), { code: 'ENOENT' });
   assert.match(w.git('status', '--short').stdout, /R[ M] docs\/exec-plans\/README.md -> docs\/exec-plans\/index.md/);
   assert.match(await w.read('docs/exec-plans/log.md'), /## 2026-02-10\n- \*\*Completion\*\*: \[Search\]\(completed\/search.md\)/);
-  assert.match(await w.read('docs/index.md'), /^---\nokf_version: "0.2"\n---/);
+  assert.match(await w.read('docs/index.md'), /^---\nokf_version: "0.3"\n---/);
 
   // Only the unclassified file remains; classify it and the bundle conforms.
   const check = w.py(['scripts/check_okf.py', '--fail-on-any']);
@@ -395,6 +402,37 @@ test('legacy docs migrate to OKF: dry run is read-only, apply is conformant and 
   assert.equal(again.status, 0, again.stderr);
   assert.match(again.stdout, /Migrated 0 concept\(s\), 0 index file\(s\)/);
   assert.deepEqual(await snapshot(w.root), settled);
+});
+
+test('docs of OKF 0.2 move to 0.3: a decision has one status, and names what replaced it', async (t) => {
+  const w = await workspace(t);
+  await freshBundle(w);
+  const adr = (status, own, text) => `---\ntype: Decision\ntitle: "ADR: x"\ndecision_status: ${own}\nstatus: ${status}\n# a remark\nowner:   Mara\n---\n\n# ADR\n\n${text}\n`;
+  await w.put('docs/decisions/001-old.md', adr('stable', 'superseded', '> Superseded by [ADR 2](002-new.md#decision): better.'));
+  await w.put('docs/decisions/002-new.md', adr('draft', 'accepted', 'Text.\n\n---\n\nMore, superseded by nobody.'));
+  await w.put('docs/decisions/003-odd.md', adr('stable', 'maybe', 'Text.'));
+  await w.put('docs/index.md', (await w.read('docs/index.md')).replace('okf_version: "0.3"', 'okf_version: "0.2"\ntitle: Shop'));
+  const said = w.py(['scripts/check_okf.py']).stdout;
+  assert.match(said, /OKF_DECISION_STATUS: docs\/decisions\/001-old\.md — decision_status is superseded, but status is stable\. REMEDIATION: set `status: deprecated`[^\n]*superseded_by/);
+  assert.match(said, /OKF_DECISION_STATUS: docs\/decisions\/002-new\.md[^\n]*set `status: stable`/);
+  const before = await snapshot(w.root);
+  assert.match(w.py([MIGRATE, '--repo', w.root]).stdout, /SKIP: docs\/decisions\/003-odd\.md/);
+  assert.deepEqual(await snapshot(w.root), before);
+  const applied = w.py([MIGRATE, '--repo', w.root, '--apply']);
+  assert.equal(applied.status, 0, applied.stderr);
+  const kept = adr('x', 'x', '').split('status: x\n')[2].split('\n\n# ADR')[0]; // the lines after it, byte for byte
+  assert.ok((await w.read('docs/decisions/001-old.md')).startsWith(`---\ntype: Decision\ntitle: "ADR: x"\nstatus: deprecated\nsuperseded_by: 002-new.md\n${kept}`));
+  assert.equal(await w.read('docs/decisions/002-new.md'), adr('stable', 'x', 'Text.\n\n---\n\nMore, superseded by nobody.').replace('decision_status: x\n', ''));
+  assert.match(await w.read('docs/index.md'), /^---\nokf_version: "0\.3"\ntitle: Shop\n---/);
+  await rm(join(w.root, 'docs/decisions/003-odd.md'));
+  w.py(['scripts/check_okf.py', '--write-index']);
+  assert.match(w.py(['scripts/check_okf.py', '--fail-on-any']).stdout, /conformant/);
+  assert.match(w.py([MIGRATE, '--repo', w.root]).stdout, /already in OKF format/);
+
+  const moved = async (text) => { await w.put('docs/decisions/001-old.md', `---\ntype: Decision\n${text}\n---\n\n# A\n`); return w.py(['scripts/check_okf.py']).stdout; };
+  assert.match(await moved('status: deprecated\nsuperseded_by: 009-none.md'), /OKF_SUPERSEDED_BY: [^\n]*does not exist/);
+  assert.match(await moved('superseded_by: /decisions/002-new.md'), /OKF_SUPERSEDED_BY: [^\n]*status is stable/);
+  assert.doesNotMatch(await moved('status: deprecated\nsuperseded_by: /decisions/002-new.md'), /OKF_SUPERSEDED_BY/);
 });
 
 test('plain docs: with frontmatter switched off nothing asks for it, and listings still work', async (t) => {

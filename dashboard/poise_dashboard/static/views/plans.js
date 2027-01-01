@@ -2,29 +2,30 @@
 
 import { actor, copier, date, el, plural, time, toast, when } from "../dom.js";
 import { here, post, token } from "../api.js";
-import { blocksOf, branchOf, decided, href, planDoc, progress, settled, standing, story, worktreesOf } from "../model.js";
+import { blocksOf, branchOf, href, planDoc, progress, standing, story, waiting, worktreesOf } from "../model.js";
 import { plain } from "../markdown.js";
 import { layerLine } from "../line.js";
 import { empty, head, section, state, steps, track } from "../parts.js";
 import { show, words } from "../reader.js";
-import { aside, body, notices } from "./docs.js";
+import { aside, belongs, body, stand } from "./document.js";
 import { pageOf } from "./projects.js";
 
 const views = (now, projects) => el("div", { class: "switch", role: "group", "aria-label": "Show" },
-  [["", "Plans"], (now === "all" || worktreesOf(projects, here).length > 1) && ["all", "All worktrees"], ["decisions", "Decisions"]].filter(Boolean)
+  [["", "Plans"], (now === "all" || worktreesOf(projects, here).length > 1) && ["all", "All worktrees"]].filter(Boolean)
     .map(([view, name]) => el("a", { href: `#/plans${view && `?view=${view}`}`, "aria-current": now === view && "true" }, name)));
 
 export function plans({ repo, query, projects }) {
-  if (query.get("view") === "decisions") return decisions(repo, projects);
   if (query.get("view") === "all") return everywhere(projects);
   const by = (...keys) => repo.plans.filter((plan) => keys.includes(standing(plan).key));
   const ended = (plan) => planDoc(repo, plan).completed_at || planDoc(repo, plan).changed?.at || "";
+  const elsewhere = waiting(projects, here);
   const done = by("completed").sort((a, b) => ended(b).localeCompare(ended(a)));
   const group = (id, title, list) => list.length > 0 && section(id, title, null, el("ul", { class: "rows" }, list.map((plan) => row(repo, plan))));
   const months = Map.groupBy(done, (plan) => (ended(plan) ? new Date(ended(plan)).toLocaleDateString("en-GB", { month: "long", year: "numeric" }) : "Undated"));
-  return { title: "Plans", node: el("div", { class: "page narrow" }, head("Plans", "Larger changes are written down before they are made.", (repo.plans.length > 0 || worktreesOf(projects, here).length > 1) && views("", projects)),
+  return { title: "Plans", node: el("div", { class: "page narrow" }, head("Plans", "Larger changes are written down before they are made.", worktreesOf(projects, here).length > 1 && views("", projects)),
     !repo.plans.length && empty("No plans yet.", "Your agent writes one when a task touches more than a few source files. You can also ask for a plan."),
-    group("yours", "Waiting for you", by("waiting", "unapproved")), group("live", "In progress", by("live", "revising")), group("left", "Left behind", by("finished", "stale", "cancelled")),
+    group("yours", "Waiting for you", by("waiting", "unapproved")), elsewhere.length > 0 && section("elsewhere", "Waiting for you in other worktrees", null, el("ul", { class: "rows" }, elsewhere.map(({ checkout, plan }) => treeRow(checkout, plan)))),
+    group("live", "In progress", by("live", "revising")), group("left", "Left behind", by("finished", "stale", "cancelled")),
     group("copies", "Not changed in this worktree", by("copy")),
     done.length > 0 && section("completed", "Completed", null, [...months].map(([month, list]) => el("div", { class: "month" }, el("h3", {}, month), el("ul", {}, list.map((plan) => past(repo, plan))))))) };
 }
@@ -37,15 +38,15 @@ function row(repo, plan) {
 
 // ── the plans of all worktrees ──────────────────────────────────────────────
 
+const treeRow = (tree, plan) => el("li", {}, el("a", { class: "plan", href: pageOf(tree, plan) }, el("div", { class: "line" }, el("b", {}, plan.title), state(plan)), plan.active && track(plan),
+  el("p", { class: "sub" }, el("span", { class: "branch" }, branchOf(tree)), plan.active ? steps(plan) : plan.completed_at && date(plan.completed_at), plan.active && progress(plan).next && `. Next: ${plain(progress(plan).next)}`)));
 /** By whose turn it is, like the plans of one worktree. Each says where it is. */
 function everywhere(projects) {
   const trees = worktreesOf(projects, here), main = trees.find((item) => item.main), reading = trees.filter((item) => item.reading), failed = trees.filter((item) => item.problem);
   const all = trees.flatMap((tree) => [...tree.plans, ...tree.finished].map((plan) => ({ tree, plan, key: standing(plan).key })));
   const group = (id, title, fits) => {
     const list = all.filter(fits);
-    return list.length > 0 && section(id, title, null, el("ul", { class: "rows" }, list.map(({ tree, plan }) => el("li", {}, el("a", { class: "plan", href: pageOf(tree, plan) },
-      el("div", { class: "line" }, el("b", {}, plan.title), state(plan)), plan.active && track(plan),
-      el("p", { class: "sub" }, el("span", { class: "branch" }, branchOf(tree)), plan.active ? steps(plan) : plan.completed_at && date(plan.completed_at), plan.active && progress(plan).next && `. Next: ${plain(progress(plan).next)}`))))));
+    return list.length > 0 && section(id, title, null, el("ul", { class: "rows" }, list.map(({ tree, plan }) => treeRow(tree, plan))));
   };
   const is = (...keys) => ({ key }) => keys.includes(key);
   return { title: "Plans in all worktrees", node: el("div", { class: "page narrow" }, head("Plans", "The plans of every worktree. Copies that nobody changed are left out.", views("all", projects)),
@@ -55,35 +56,6 @@ function everywhere(projects) {
     group("yours", "Waiting for you", is("waiting", "unapproved")), group("live", "In progress", is("live", "revising")), group("left", "Left behind", is("finished", "stale", "cancelled")),
     group("unmerged", `Completed, not in ${main ? branchOf(main) : "the main checkout"} yet`, ({ tree, key }) => key === "completed" && !tree.main),
     group("completed", "Completed lately", ({ tree, key }) => key === "completed" && tree.main)) };
-}
-
-// ── every decision ──────────────────────────────────────────────────────────
-
-let sought = ""; // stays while the page follows the files, and when the reader comes back
-function decisions(repo, projects) {
-  const all = repo.plans.map((item) => ({ item, doc: planDoc(repo, item), entries: decided(repo, item) })).filter((group) => group.entries.length)
-    .sort((a, b) => settled(repo, b.item).localeCompare(settled(repo, a.item)));
-  const list = el("div", { class: "decisions" }), count = el("p", { class: "sub", role: "status" });
-  function draw() {
-    const asked = sought.toLowerCase().split(/\s+/).filter(Boolean);
-    const fits = (group, entry) => { const text = plain([group.doc.title, entry.question, entry.choice, entry.why, entry.rejected].join(" ")).toLowerCase(); return asked.every((word) => text.includes(word)); };
-    const found = all.map((group) => ({ ...group, entries: group.entries.filter((entry) => fits(group, entry)) })).filter((group) => group.entries.length);
-    const total = found.reduce((sum, group) => sum + group.entries.length, 0);
-    count.textContent = asked.length ? (total ? `${plural(total, "decision")} found` : "") : `${plural(total, "decision")} in ${plural(found.length, "plan")}`;
-    list.replaceChildren(...(found.length ? found.map((group) => decidedIn(repo, group)) : [empty(`No decision mentions “${sought.trim()}”.`, "")]));
-  }
-  const input = el("input", { id: "sought", type: "search", class: "find", placeholder: "Find a decision", "aria-label": "Find a decision", value: sought, autocomplete: "off", spellcheck: false, oninput: () => { sought = input.value; draw(); } });
-  draw();
-  return { title: "Decisions", node: el("div", { class: "page narrow" }, head("Decisions", "What was chosen in each plan, why, and what was turned down.", views("decisions", projects)),
-    all.length ? [el("div", { class: "finder" }, input, count), list] : empty("No decisions yet.", "They come from the Decisions table and the Decision log of each plan.")) };
-}
-function decidedIn(repo, { item, doc, entries }) {
-  const context = { repo, path: item.path }, at = settled(repo, item);
-  return el("section", { class: "block" }, el("div", { class: "title" }, el("h2", {}, el("a", { href: href(repo, item.path) }, doc.title)), el("span", { class: "sub" }, item.active ? standing(item).label : "Completed", at && `, ${date(at)}`)),
-    el("ul", {}, entries.map((entry) => el("li", { class: "decision" },
-      el("p", { class: "sub" }, entry.question ? words(entry.question, context) : ["Decided during the work", entry.date && `, ${date(entry.date)}`]),
-      el("div", {}, el("p", { class: "strong" }, words(entry.choice, context)), entry.why && el("p", {}, words(entry.why, context)),
-        entry.rejected && el("p", { class: "sub" }, "Turned down: ", words(entry.rejected, context)))))));
 }
 
 // ── what a plan changes, on the layers ──────────────────────────────────────
@@ -147,12 +119,12 @@ export function plan({ repo, quality, refresh }, slug, reviewing) {
   };
   const { key } = standing(item), ask = key === "unapproved" && el("button", { type: "button", class: "button main", disabled: repo.view_only, onclick: start }, "Open for review");
   return { title: doc.title, node: el("div", { class: "page reading" }, el("article", {},
-    head(doc.title, doc.description, tabs, ask),
+    head(doc.title, doc.description && words(doc.description, { repo, path: doc.path }), tabs, ask),
     el("div", { class: "card status" }, el("div", { class: "line" }, state(item), el("span", { class: "sub" }, item.active ? steps(item) : doc.completed_at && `Completed ${date(doc.completed_at)}`)), track(item),
       item.review?.approval === "approved" && el("p", { class: "sub" }, `Approved${item.review.revision ? `, revision ${item.review.revision}` : ""}. ${item.active ? "Ticking steps keeps the approval, other edits need a new one." : ""}`),
       key === "waiting" && el("p", { class: "sub" }, `Revision ${item.review.revision}, sent ${when(item.review.submitted_at)}. `, el("a", { href: `${to}/review` }, "Read and decide")),
       item.active && item.missing.length > 0 && el("p", { class: "sub bad" }, `Still missing: ${item.missing.join(", ")}.`),
       item.active && item.open_questions.length > 0 && el("div", {}, el("p", { class: "sub bad" }, "Open questions:"), el("ul", {}, item.open_questions.map((text) => el("li", {}, words(text, { repo, path: item.path }))))),
       key === "stale" && copier("Copy a request for your agent", () => `Is the work in ${item.path} still open? If so, update the plan. If not, move it to docs/exec-plans/completed/.\n`, "Copied. Paste it to your agent.")),
-    notices({ ...doc, status: "" }), text(repo, doc, item, quality), history(repo, item, to)), aside(repo, doc)) };
+    stand(repo, { ...doc, standing: "stable", type: "Exec Plan" }), belongs(repo, doc), text(repo, doc, item, quality), history(repo, item, to)), aside(repo, doc)) };
 }
