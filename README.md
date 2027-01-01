@@ -1,35 +1,34 @@
-<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/hero-dark.svg">
+  <img src="assets/hero-light.svg" width="920" alt="poise — keeps your coding agent on track. A wandering red line, labelled 'a coding agent on its own', passes through a ring and continues as a straight blue line under the word poise.">
+</picture>
 
-# ⚡ poise
+[![Tests](https://github.com/gcuder/poise/actions/workflows/tests.yml/badge.svg)](https://github.com/gcuder/poise/actions/workflows/tests.yml)
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-2458D3.svg)](LICENSE)
+[![Works with Claude Code, Codex, OpenCode and Pi](https://img.shields.io/badge/works%20with-Claude%20Code%20%7C%20Codex%20%7C%20OpenCode%20%7C%20Pi-B7791F.svg)](#which-agents-it-works-with)
 
-### Stop babysitting your coding agent.
+**[Quickstart](#quickstart)** &nbsp;&nbsp; [What it adds](#what-it-adds-to-your-repo) &nbsp;&nbsp; [Agents](#which-agents-it-works-with) &nbsp;&nbsp; [Languages](#which-languages-it-checks) &nbsp;&nbsp; [Questions](#questions) &nbsp;&nbsp; [Words used here](#words-used-here)
 
-**One command turns any repo into a guided environment for Claude Code, Codex, OpenCode, or Pi** — `AGENTS.md`, boundary linters, plan gates, and feedback hooks, all generated and tailored to your codebase.
+## What poise is
 
-[![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
-[![Agents](https://img.shields.io/badge/agents-Claude%20Code%20·%20Codex%20·%20OpenCode%20·%20Pi-8A2BE2.svg)](#-supported-agents)
-[![Harness engineering](https://img.shields.io/badge/built%20for-harness%20engineering-000.svg)](https://openai.com/index/harness-engineering/)
-[![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
+AI coding agents such as Claude Code or Codex write code fast, but they arrive in your project knowing none of its rules. So they make the mistakes a new hire would make on day one, only faster: they wire together parts of the code you keep apart, pull in a library you banned, let one file grow to 900 lines, or rewrite half the project before anyone agreed on a plan.
 
-</div>
+**poise sets your repository up so the agent can't miss the rules.** You run it once. It studies your code, writes your rules down where the agent reads them, and adds automatic checks that catch a mistake the moment it is made and tell the agent how to fix it.
 
-> **New: docs are now an [OKF](https://github.com/GoogleCloudPlatform/knowledge-catalog) knowledge bundle.** Every file poise generates in `docs/` follows Google's [Open Knowledge Format v0.2](https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/main/okf/SPEC.md): YAML frontmatter with `type`, `title`, `description`, provenance and trust fields, plus generated `index.md` listings. Already using poise? Ask your agent to "upgrade harness", or run `make migrate-docs` to preview the migration. See [Knowledge bundle (OKF)](#-knowledge-bundle-okf).
+That set of rules and checks is called a *harness*. Writing one by hand takes a weekend. poise generates one that fits your code in a few minutes.
 
----
+| Without a harness | With poise |
+|---|---|
+| You repeat the same rules in every prompt | The rules are handed to the agent at the start of every session |
+| You find the mistake during review, hours later | A check reports it seconds after the edit, with the fix |
+| A "quick change" turns into a 30-file rewrite | Larger changes need a written plan before editing continues |
+| The plan lives in a chat that is gone tomorrow | The plan is a file in your repo that the next session picks up |
 
-## The problem
+> **Why bother?** The setup around a model matters as much as the model. When LangChain changed only the harness around its coding agent, with the same model, it moved [from Top 30 to Top 5 on Terminal Bench 2.0](https://www.langchain.com/blog/improving-deep-agents-with-harness-engineering). OpenAI describes building a whole product this way in [Harness engineering](https://openai.com/index/harness-engineering/), the article poise takes its approach from.
 
-Your coding agent is smart, but it doesn't *know your repo*. It imports across layers you've kept separate. It reaches for the package you've banned. It writes a 900-line file. It rewrites half the codebase before you've agreed on a plan. You spend your day reviewing drift instead of shipping.
+## Quickstart
 
-The fix isn't a better prompt. It's a better **harness** — the rules the agent reads, the lints it can't cross, and the feedback it gets the moment it writes.
-
-> **Architecture beats prompting.** In [OpenAI's harness engineering work](https://openai.com/index/harness-engineering/), changing *only the harness* — same model, same prompts — moved a coding agent from **Top 30 to Top 5** on Terminal Bench.
-
-**poise generates that harness for you.** Point it at any codebase; it reads your structure, infers your layer model, and writes the whole thing — in minutes, not a weekend.
-
----
-
-## 🚀 Quickstart
+You need Git, Python 3.10 or newer, and one of the [supported agents](#which-agents-it-works-with).
 
 ```bash
 git clone https://github.com/gcuder/poise.git
@@ -37,145 +36,282 @@ cd poise
 make install
 ```
 
-Then, in **any repo**, just ask your agent:
+Then open **your own project** in your agent and ask:
 
 ```
-> generate harness for this repo
+generate harness for this repo
 ```
 
-It reads your code, shows you a plan, waits for your **yes**, and writes the harness. That's it.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/steps-dark.svg">
+  <img src="assets/steps-light.svg" width="920" alt="Three steps. 1: It reads your repo — your agent looks at the folders, imports and tools you already use. 2: You approve the summary — it shows what it found and waits for your yes; nothing is written before that. 3: It writes the harness — rules, checks and hooks, fitted to your code.">
+</picture>
+
+When it finishes it tells you how to switch on the commit checks (one `lefthook install`) and what to commit. Nothing outside your repository is changed.
 
 <details>
-<summary><code>make install</code> — what it does</summary>
+<summary>What <code>make install</code> does, and how to update or remove it</summary>
 
-Copies the skill into every supported agent's skills directory in one shot:
+<br>
 
-- `~/.claude/skills/poise/` — picked up by both **Claude Code** and **OpenCode** (OpenCode reads `.claude/skills/` natively).
-- `~/.codex/skills/poise/` — picked up by **Codex** (honors `$CODEX_HOME`). Codex loads skill metadata on launch, so **restart Codex** after installing.
-- `~/.pi/agent/skills/poise/` — picked up by **Pi** (honors `$PI_CODING_AGENT_DIR`). Run `/reload` after installing, then `/skill:harness-generator generate harness for this repo`.
+poise is a *skill*: a set of instructions and templates your agent follows. `make install` copies it to where each agent looks for skills.
 
-Keeping it fresh:
+| Agent | Installed to | After installing |
+|---|---|---|
+| Claude Code, OpenCode | `~/.claude/skills/poise/` | Nothing. OpenCode reads this folder too |
+| Codex | `~/.codex/skills/poise/` (or `$CODEX_HOME`) | Restart Codex |
+| Pi | `~/.pi/agent/skills/poise/` (or `$PI_CODING_AGENT_DIR`) | Run `/reload`, then `/skill:harness-generator generate harness for this repo` |
 
 ```bash
-make sync          # re-copy after a git pull; restart Codex / run /reload in Pi
-make install-check # report which install dirs are in sync, drifted, or missing
-make uninstall     # remove all three install dirs (prompts unless FORCE=1)
+make sync          # copy again after a git pull
+make install-check # show which installs are current, changed or missing
+make uninstall     # remove all three (asks first)
 ```
 
-Prefer not to install? Hand `poise/SKILL.md` to any agent directly:
-
-```
-Implement the harness generator according to: <contents of poise/SKILL.md>
-```
+Prefer not to install anything? Give the file `poise/SKILL.md` to any agent and ask it to follow it.
 
 </details>
 
----
+## What it adds to your repo
 
-## ✨ What you get
+poise steps in at four moments of a working session.
 
-A four-layer harness, tailored to your repo's language and framework:
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/moments-dark.svg">
+  <img src="assets/moments-light.svg" width="920" alt="Four moments on a timeline. When a session starts, the agent is handed your rules and the plan in progress. Before a big change, touching a third file with no plan stops the edit until a plan is written down. After every edit, checks run on the file and each finding tells the agent what to do instead. Before every commit, the same checks run again for everyone, agent or human. The second and fourth can stop the agent; the first and third inform it.">
+</picture>
+
+### 1. Rules the agent is handed, not asked to find
+
+poise writes a short `AGENTS.md` (under 100 lines) that works as a table of contents, and a `docs/` folder with the detail: how the code is organised, your conventions, how to run and test, and why past decisions were made. At the start of every session the key rules and the plan in progress are put in front of the agent automatically.
+
+### 2. A plan before a big change
+
+Small fixes go straight through. Once a task touches a third source file and no plan exists, the edit is stopped and the agent is told to write one. The plan is a checklist in `docs/exec-plans/active/`: what will change, which options were turned down, and how to tell it worked. You read it, the agent ticks off steps, and a new session continues where the last one stopped. When every box is ticked the plan is filed under `completed/` in the same commit.
+
+This is the one rule poise enforces by blocking. Everything else informs.
+
+### 3. Checks that say how to fix it
+
+Most checks only say that something is wrong. Every poise check ends with a `REMEDIATION` line, written for the agent, that says what to do instead. The agent reads it and corrects itself without you stepping in.
 
 ```
-┌──────────────────────────────────────────────────────────┐
-│  AGENTS.md       table of contents       ← read first     │
-│  docs/           architecture, plans, ADRs, references    │
-│  linters         arch + style, with REMEDIATION: lines    │
-│  hooks           format → lint → arch → style + plan gate  │
-└──────────────────────────────────────────────────────────┘
+BOUNDARY VIOLATION app/db/models.py:14
+  'db/' imports from 'api/', a later layer.
+  Layer order: schemas → db → services → api
+  'db/' may only import from: ['schemas', 'core']
+  REMEDIATION: Move the behaviour 'db/' needs into a function in an earlier
+               layer and import it from there, or pass it in from 'api/' as
+               an argument. See docs/architecture.md#layer-model.
 ```
+
+Two checkers are generated from what poise found in your code:
+
+| Checker | What it catches |
+|---|---|
+| **Architecture** `scripts/check_architecture.py` | A part of the code importing from a part it should not know about. A library used outside the one place it belongs (your database library outside the database code). A library you banned |
+| **Style** `scripts/check_style.py` | Files over your size limit. `print` or `console.log` where you use a logger. Names and file layouts that break your conventions |
+
+### 4. The same checks again at commit time
+
+Agents can change files in ways the edit checks never see, and people commit too. A Git hook runs the checks on every commit and the tests before every push, so the rules hold whoever made the change.
 
 <details>
-<summary>Full file tree — everything poise writes</summary>
+<summary>Every file poise writes</summary>
 
-### Core (every agent)
+<br>
+
+**For every agent**
 
 ```
-AGENTS.md                       # 100-line table of contents
-Makefile                        # check, check-arch, check-style, gc, plan targets
-lefthook.yml                    # pre-commit + pre-push gates, post-merge gc sweep
+AGENTS.md                       table of contents the agent reads first
+Makefile                        check, check-arch, check-style, gc, plan, check-docs …
+lefthook.yml                    commit and push checks, post-merge docs sweep
 scripts/
-├── check_architecture.py       # boundary linter with remediation messages
-├── check_style.py              # golden-principles linter (size, logging, naming, components)
-├── gc_static.py                # deterministic doc-gardening sweep (read-only)
-├── _plans.py                   # shared active-plan parser
-├── session_brief.py            # SessionStart brief: rules + active plan
-├── require_plan.py             # plan gate: block multi-file edits until a plan exists
-├── nudge_plan.py               # directive plan reminder + re-surfaces active plan
-├── nudge_docs.py               # docs-update reminder for wide-touching sessions
-├── check_okf.py                # OKF conformance check + index.md generator
-├── archive_plans.py            # pre-commit: finished plans → completed/ + log.md
-├── capture_plan.py             # approved plan-mode plan → active/ (OKF)
-└── migrate_okf.py              # upgrade pre-OKF docs in place (dry run by default)
+├── check_architecture.py       architecture checker, with REMEDIATION lines
+├── check_style.py              style checker (size, logging, naming, layout)
+├── session_brief.py            the rules + plan handed over at session start
+├── require_plan.py             the plan gate
+├── nudge_plan.py               "write a plan first" reminder, plan progress
+├── nudge_docs.py               "you changed code but no docs" reminder
+├── capture_plan.py             saves a plan you approved as a repo file
+├── archive_plans.py            files finished plans under completed/
+├── gc_static.py                finds finished plans, stale docs, broken links
+├── check_okf.py                checks the docs format, rebuilds the indexes
+├── migrate_okf.py              upgrades docs from older poise versions
+└── _plans.py, _okf.py          shared helpers
 tests/
-├── test_architecture.py        # structural arch tests enforced in CI
-└── test_style.py               # structural style tests enforced in CI
-docs/                           # an OKF v0.2 knowledge bundle (YAML frontmatter per doc)
-├── index.md                    # bundle root: okf_version + generated listing
-├── architecture.md             # layer diagram + module responsibilities
-├── conventions.md              # coding patterns + style invariants (✅/❌ examples)
-├── workflows.md                # setup, test, lint, deploy
-├── quality.md                  # known gaps + tech-debt tracker
-├── decisions/                  # ADRs — one per architectural constraint
-├── exec-plans/{active,completed}/  # execution plans as repo artifacts
-├── product-specs/              # feature specs before implementation
-└── references/                 # external docs, runbooks, dashboards
+├── test_architecture.py        the architecture rules, run in CI
+└── test_style.py               the style rules, run in CI
+docs/
+├── index.md                    list of every doc with a one-line summary
+├── architecture.md             how the code is organised, and the allowed directions
+├── conventions.md              coding patterns with do / don't examples
+├── workflows.md                set up, test, lint, deploy
+├── quality.md                  known gaps and tech debt
+├── decisions/                  why things were decided (ADRs)
+├── exec-plans/                 active/ and completed/ plans, plus a log
+├── product-specs/              feature descriptions written before building
+└── references/                 links to external docs and runbooks
 ```
 
-Every doc in `docs/` follows the [Open Knowledge Format (OKF) v0.2](https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/main/okf/SPEC.md):
-frontmatter with `type`, `title`, `description` and `generated`, plus
-`verified` and `stale_after` where they apply. Repos harnessed by an older
-poise version can be upgraded with "upgrade harness", which runs
-`make migrate-docs`.
-
-### Claude Code adapter
+**Plus one small folder for the agent you use**
 
 ```
-.claude/
-├── settings.json               # hook registration
-├── hooks/                      # session_start, post_write, pre_bash,
-│                               #   plan-gate, exit_plan_mode, nudges, stop checks
-└── commands/                   # /sync-docs, /plan
+.claude/     settings.json, hooks/, commands/          Claude Code (and CLAUDE.md → AGENTS.md)
+.codex/      config.toml, hooks/   + WORKFLOW.md       Codex
+.opencode/   opencode.json, plugins/harness.ts, commands/   OpenCode
+.pi/         extensions/harness.ts, prompts/           Pi
 ```
 
-### Codex adapter
-
-```
-WORKFLOW.md                     # Symphony-compatible workflow definition
-.codex/                         # config.toml + SessionStart / UserPromptSubmit / Stop hooks
-```
-
-### OpenCode adapter
-
-```
-.opencode/
-├── opencode.json               # instructions + permissions
-├── plugins/harness.ts          # post-write hooks (format → lint → arch)
-└── commands/                   # /sync-docs, /plan
-```
-
-### Pi adapter
-
-```
-.pi/
-├── extensions/harness.ts       # native lifecycle/tool hooks; feedback in context
-├── hooks/archive_plans.py      # collision-safe completed-plan archival
-└── prompts/                   # /sync-docs, /plan <task>
-```
+The agent folders are thin. The logic lives once, in `scripts/`, and each agent's hooks call it.
 
 </details>
 
----
+<details>
+<summary>Commands you can run yourself</summary>
 
-## 📚 Knowledge bundle (OKF)
+<br>
 
-poise writes `docs/` in the [Open Knowledge Format (OKF)](https://github.com/GoogleCloudPlatform/knowledge-catalog), an open spec from Google Cloud's knowledge-catalog project for knowledge that people and agents both read. Each doc carries frontmatter like this:
+| Command | What it does |
+|---|---|
+| `make check` | Runs the architecture and style checks with their tests. Point CI at this |
+| `make check-arch` / `make check-style` | Runs one of the two |
+| `make plan name=add-search` | Starts a new plan from the template |
+| `make gc` | Reports finished plans, stale docs and broken links. Never blocks |
+| `make check-docs` | Reports problems in the docs format, each with a fix. Never blocks |
+| `make docs-index` | Rebuilds the `index.md` listings |
+
+In your agent, `/sync-docs` does the part of the clean-up that needs judgment: does the architecture doc still match the code, are the conventions still followed.
+
+</details>
+
+<details>
+<summary>Turning parts off</summary>
+
+<br>
+
+Each part has a switch. Set it as an environment variable for a session.
+
+| Variable | Turns off |
+|---|---|
+| `POISE_GATE=0` | The plan gate, while editing and at commit |
+| `POISE_CHECKS=0` | The checks after each edit (Claude Code, OpenCode) |
+| `POISE_BRIEF=0` | The rules handed over at session start |
+| `POISE_NUDGE_PLAN=0` | The "write a plan first" reminder |
+| `POISE_NUDGE_DOCS=0` | The "update the docs" reminder |
+
+</details>
+
+## Which agents it works with
+
+Every agent gets the same rules, docs, checkers and commit checks. What differs is how much each agent lets a project hook into a session.
+
+| | Claude Code | Codex | OpenCode | Pi |
+|---|:---:|:---:|:---:|:---:|
+| Rules and plan handed over at session start | ✅ | ✅ | ✅ | ✅ |
+| "Write a plan first" reminder | ✅ | ✅ | ✅ | ✅ |
+| Plan gate while editing | ✅ | at commit | ✅ | ✅ |
+| Checks after every edit | ✅ | at commit | ✅ | ✅ |
+| Guard against risky shell commands | ✅ | — | ✅ | ✅ |
+| Approved plan saved to the repo automatically | ✅ | — | — | — |
+| Checks at commit and push | ✅ | ✅ | ✅ | ✅ |
+
+<details>
+<summary>Versions, and how each adapter is tested</summary>
+
+<br>
+
+| Agent | Needs | How it is tested in this repo |
+|---|---|---|
+| [Claude Code](https://claude.com/claude-code) | Bash | Hook scripts run with the JSON Claude Code sends; also checked in a live session |
+| [Codex](https://openai.com/codex) | Bash. The project must be trusted and its hooks approved with `/hooks` | Hook scripts and config shape; follows the documented format, not yet run in a live session |
+| [OpenCode](https://opencode.ai) | OpenCode 1.19+ | Typechecked against the plugin API, hooks run with typed input; not yet run in a live session |
+| [Pi](https://pi.dev) | Pi 0.99.2+, project trust, then `/reload` | Typechecked against the Pi API and loaded through Pi's real extension loader |
+
+Each adapter has a guide with its limits: [Claude Code](poise/templates/agents/claude-code/ADAPTER.md), [Codex](poise/templates/agents/codex/ADAPTER.md), [OpenCode](poise/templates/agents/opencode/ADAPTER.md), [Pi](poise/templates/agents/pi/ADAPTER.md). Adding another agent means adding one folder: see [CONTRIBUTING.md](CONTRIBUTING.md).
+
+</details>
+
+> [!NOTE]
+> The guards are seat belts, not a sandbox. They stop slips, such as an edit that skips the plan or an `rm -rf /`. An agent that changes files through a shell command goes around the edit checks, which is why the commit checks exist. Keep them and your CI switched on.
+
+## Which languages it checks
+
+| | Python | TypeScript, Go, Rust and others |
+|---|---|---|
+| Rules, docs, plans, plan gate, commit checks | ✅ | ✅ |
+| Style checker (file size, logging, naming, layout) | ✅ | ✅ |
+| Architecture checker | ✅ Built in | Not built in. During setup your agent writes one for your language, or tells you plainly that there is none |
+
+The built-in architecture checker reads Python imports. poise never reports a check as passing for a language it cannot read.
+
+## Already using poise?
+
+> [!IMPORTANT]
+> If your harness was generated by poise 1.1 or older, ask your agent to **`upgrade harness`**. In those versions the Claude Code checks after each edit and the command guard never ran, the Codex hooks used an undocumented format, and the OpenCode config stopped OpenCode 1.x from starting. The upgrade replaces the hook files and keeps your rules and docs.
+
+Upgrading also moves older docs to the current format. `make migrate-docs` previews the change and `make migrate-docs APPLY=1` writes it.
+
+## Questions
+
+<details>
+<summary><b>Will it change my code?</b></summary>
+
+<br>
+
+No. It adds files (`AGENTS.md`, `docs/`, `scripts/`, two test files, hook config) and adds targets to your `Makefile` without removing yours. It shows you a summary and waits for your yes before writing anything. Remove the files and it is gone.
+
+</details>
+
+<details>
+<summary><b>The first check run reports violations. Is something broken?</b></summary>
+
+<br>
+
+No, that is expected. The rules describe how your code is meant to be organised, and real code has drifted from that somewhere. The list is your starting point: fix the violations, or correct the rule if poise inferred it wrongly.
+
+</details>
+
+<details>
+<summary><b>What if it gets my architecture wrong?</b></summary>
+
+<br>
+
+You see its reading of your project before anything is written, and you can correct it there. Afterwards the rules are a short list at the top of `scripts/check_architecture.py`, and `docs/architecture.md` explains them in words. Edit both.
+
+</details>
+
+<details>
+<summary><b>Does the plan gate slow down small changes?</b></summary>
+
+<br>
+
+It is built not to. One or two files never need a plan, and docs never count. The gate appears at the third source file. If it gets in the way of a task, `POISE_GATE=0` switches it off for that session.
+
+</details>
+
+<details>
+<summary><b>Do I need to know Python to use it?</b></summary>
+
+<br>
+
+No. Python 3.10+ has to be installed because the checks are small Python scripts with no dependencies, but you only run them through `make` or they run by themselves.
+
+</details>
+
+<details>
+<summary><b>What is the <code>docs/</code> format?</b></summary>
+
+<br>
+
+Each doc starts with a few lines of labels: what kind of doc it is, a one-line summary, who wrote it, and whether a person confirmed it.
 
 ```yaml
 ---
 type: Exec Plan
-title: Add auth
-description: Users can log in with email and password.
+title: Add search
+description: Users can search posts by keyword.
 status: draft
 generated:
   by: claude-code/plan-mode
@@ -186,144 +322,42 @@ verified:
 ---
 ```
 
-Agents can filter docs by `type` and read the one-line `description` without opening the file. They can also tell whether a person confirmed the content (`verified` by a `human:` actor) and whether it is out of date (`stale_after`).
+With those labels an agent can pick the right doc from its summary without opening every file, and can tell a plan a person approved from a draft it wrote itself. The format is the [Open Knowledge Format (OKF) v0.2](https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/main/okf/SPEC.md), an open spec from Google Cloud's knowledge-catalog project.
 
-| Command | What it does |
+</details>
+
+<details>
+<summary><b>How does it fit with Symphony?</b></summary>
+
+<br>
+
+[Symphony](https://github.com/openai/symphony) hands issues to agents and runs them. poise shapes the repository those agents work in. Symphony's README says it "works best in codebases that have adopted harness engineering", and the Codex adapter writes a `WORKFLOW.md` for it.
+
+</details>
+
+## Words used here
+
+| Word | Meaning |
 |---|---|
-| `make check-docs` | Reports format problems with a fix for each. Advisory, never blocks. |
-| `make docs-index` | Regenerates every `index.md` listing from the frontmatter. |
-| `make migrate-docs` | Previews the upgrade of docs written by older poise versions. `APPLY=1` writes it. |
-
-Plans approved in plan mode are recorded as human-verified drafts. Finished plans become `status: stable` and get an entry in `docs/exec-plans/log.md`.
-
----
-
-## 🎯 The killer feature: linters that teach
-
-Most lints just yell. poise writes lints that **tell the agent exactly how to fix the problem** — every violation ends in a `REMEDIATION:` line. The agent reads it and self-corrects, no human in the loop.
-
-**`check_architecture.py`** — layer boundaries, restricted & forbidden packages:
-
-```
-BOUNDARY VIOLATION api/recipes.py:14
-  'api/' imports from 'db/' (downstream layer).
-  Layer rule: schemas → db → storage → pipeline → services → api
-  REMEDIATION: Move data access logic to services/recipes.py.
-               Import from services.recipes, not from db directly.
-               See docs/architecture.md#layer-model.
-```
-
-**`check_style.py`** — the "golden principles" from the OpenAI article: file-size ceilings, banned logging, naming, component structure:
-
-```
-STYLE VIOLATION services/recipes.py:412
-  File is 412 lines, ceiling is 400.
-  REMEDIATION: Split this file into smaller modules along a clear seam
-               (one type per file, one concern per module).
-               See docs/conventions.md#file-size.
-```
-
----
-
-## 🔒 Getting the agent to actually follow it
-
-Generating a harness is easy. Making the agent *obey* it is the hard part — advisory text alone gets ignored. poise drives compliance in three escalating layers, logic shared in `scripts/` with thin per-adapter hooks:
-
-| Layer | What it does | Posture |
-|---|---|---|
-| **1. SessionStart brief** | Injects the enforced rules (from `AGENTS.md`) + the live plan into context every session — the agent never has to *choose* to read them. | Always on |
-| **2. Directive nudges** | Re-surfaces the active plan each turn; for multi-step prompts with no plan, prints an imperative "write one first." Reminds you to update docs after wide-touching sessions. | Prints, never blocks |
-| **3. The plan gate** | The one hard gate: blocks edits once a task touches >2 source files with no plan in `docs/exec-plans/active/`. Anything under `docs/` is exempt, so small changes stay frictionless. | Blocks |
-
-Every layer is a single env var away from off (`POISE_BRIEF=0`, `POISE_NUDGE_PLAN=0`, `POISE_GATE=0`). Nudges-first by default — the plan gate is the deliberate exception, because the advisory nudge alone doesn't change behavior.
-
----
-
-## 🤖 Supported agents
-
-| Agent | Entry | Hooks | Commands |
-|---|---|---|---|
-| [Claude Code](https://claude.ai/code) | `AGENTS.md` + `CLAUDE.md` | `.claude/settings.json` — SessionStart / Pre+PostToolUse / UserPromptSubmit / Stop | `.claude/commands/` |
-| [Codex](https://openai.com/codex) | `AGENTS.md` | `.codex/config.toml` + `WORKFLOW.md` (Symphony-compatible) | — |
-| [OpenCode](https://opencode.ai) | `AGENTS.md` | `.opencode/plugins/harness.ts` — tool.execute / session.idle | `.opencode/commands/` |
-| [Pi](https://pi.dev) (0.99.2+) | `AGENTS.md` | `.pi/extensions/harness.ts` — native session, prompt, tool, and settlement events | `.pi/prompts/` |
-
-All agents share the same core harness. Agent-specific files are purely additive — [add a new one](CONTRIBUTING.md) with a single directory.
-
-### Using Pi
-
-After generation, review `.pi/extensions/harness.ts`, start Pi at the repo root,
-grant project trust, and run `/reload`. The extension refreshes the rules and
-active plan before each run, blocks the third distinct source-file edit without
-a plan, and appends formatter/linter feedback directly to tool results. It
-archives fully checked plans without overwriting history; docs reminders do
-not force extra model requests. `/plan <task>` and `/sync-docs` are native
-prompt templates.
-
-Print/RPC automation requires saved project trust or an explicit reviewed
-`--approve`, e.g. `pi --approve -p "<task>"`. Declining trust or disabling
-extensions disables these hooks. Requires Pi 0.99.2+ with the
-`@earendil-works/pi-coding-agent` API, Python 3.10+, and the repo's check tools.
-Older `@mariozechner/pi-coding-agent` builds need a compatibility adapter.
-
-The edit gate covers built-in write/edit (including nested calls through Pi's
-tool execution API), not arbitrary shell/custom/MCP mutations. Command-pattern
-guards are heuristics, **not a sandbox**; keep Git hooks and CI enabled.
-The core architecture checker parses Python imports only: other languages need
-a language-specific checker or must report that boundary coverage is missing.
-See the [Pi adapter guide](poise/templates/agents/pi/ADAPTER.md) for configuration,
-concurrency, escape hatches, and limitations.
-
----
-
-## How it works
-
-poise is a `SKILL.md` — a structured protocol any coding agent can follow. Three phases:
-
-1. **Discover** — reads your repo, infers the layer model, flags restricted/forbidden packages.
-2. **Confirm** — shows you a summary and **waits for approval** before writing anything.
-3. **Generate** — fills every template and produces the harness.
-
-And after generation, `/sync-docs` keeps it healthy: a deep doc-gardening sweep, with its deterministic baseline (ticked-off plans, stale rows, broken links) extracted into `scripts/gc_static.py` and run automatically by lefthook on every merge.
-
----
-
-## Plays well with Symphony
-
-[Symphony](https://github.com/openai/symphony) orchestrates agents across issues. The harness is what those agents operate *inside*. They compose:
-
-```
-Symphony          dispatch loop — picks up issues, runs agents
-  └── harness     what agents see and are constrained by
-        └── docs  on-demand context loaded per task
-```
-
-> Symphony's README: *"Symphony works best in codebases that have adopted harness engineering."* This generates that harness.
-
----
+| **Agent** | An AI tool that reads and edits the files in your project: Claude Code, Codex, OpenCode, Pi |
+| **Harness** | Everything around the agent that steers it: the rules it reads, the checks that run, the points where it has to stop |
+| **Layer** | A part of your code with one job (database, business logic, web pages). Layers have an order, and a layer may use the ones before it, not the ones after |
+| **Hook** | A small script the agent or Git runs automatically at a set moment, such as after an edit or before a commit |
+| **Plan** | A checklist file for a larger task, written before the work and ticked off during it |
+| **ADR** | Architecture decision record: a short note on what was decided and why |
+| **Skill** | A set of instructions an agent can follow on request. poise itself is one |
 
 ## Contributing
 
-Adding a new agent means adding **one directory** — the core harness doesn't change:
+Issues and pull requests are welcome. The test suite needs no model credentials:
 
+```bash
+npm ci --ignore-scripts
+make test
 ```
-templates/agents/<agent-name>/
-├── ADAPTER.md          # what this adapter provides + requirements
-└── ...                 # agent-specific config files
-```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Issues and PRs welcome.
-
----
+[CONTRIBUTING.md](CONTRIBUTING.md) covers adding an agent and changing the generator. The graphics in this README are built by `python3 assets/build.py`.
 
 ## License
 
-[Apache 2.0](LICENSE) — same as Symphony.
-
-<div align="center">
-
----
-
-**If poise saves you a review cycle, give it a ⭐ — it helps other people find it.**
-
-</div>
+[Apache 2.0](LICENSE)

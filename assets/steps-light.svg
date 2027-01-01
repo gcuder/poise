@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 210" width="960" height="210" role="img" aria-label="How poise works: it reads your repo, you approve the summary, it writes the harness" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif">
+<title>How poise works: it reads your repo, you approve the summary, it writes the harness</title>
+<path d="M50 44H928" stroke="#2458D3" stroke-width="3" stroke-linecap="round"/>
+<circle cx="936" cy="44" r="6" fill="#2458D3"/>
+<circle cx="54" cy="44" r="22" fill="#B7791F"/>
+<text x="54" y="52" font-size="22" font-weight="700" fill="#FFFFFF" text-anchor="middle"><tspan x="54" dy="0">1</tspan></text>
+<text x="32" y="110" font-size="21" font-weight="600" fill="#1F2328" text-anchor="start"><tspan x="32" dy="0">It reads your repo</tspan></text>
+<text x="32" y="140" font-size="15" font-weight="400" fill="#59636E" text-anchor="start"><tspan x="32" dy="0">Your agent looks at the folders,</tspan><tspan x="32" dy="21.8">imports and tools you already use.</tspan></text>
+<circle cx="368" cy="44" r="22" fill="#B7791F"/>
+<text x="368" y="52" font-size="22" font-weight="700" fill="#FFFFFF" text-anchor="middle"><tspan x="368" dy="0">2</tspan></text>
+<text x="346" y="110" font-size="21" font-weight="600" fill="#1F2328" text-anchor="start"><tspan x="346" dy="0">You approve the summary</tspan></text>
+<text x="346" y="140" font-size="15" font-weight="400" fill="#59636E" text-anchor="start"><tspan x="346" dy="0">It shows what it found and waits</tspan><tspan x="346" dy="21.8">for your yes. Nothing is written</tspan><tspan x="346" dy="21.8">before that.</tspan></text>
+<circle cx="682" cy="44" r="22" fill="#B7791F"/>
+<text x="682" y="52" font-size="22" font-weight="700" fill="#FFFFFF" text-anchor="middle"><tspan x="682" dy="0">3</tspan></text>
+<text x="660" y="110" font-size="21" font-weight="600" fill="#1F2328" text-anchor="start"><tspan x="660" dy="0">It writes the harness</tspan></text>
+<text x="660" y="140" font-size="15" font-weight="400" fill="#59636E" text-anchor="start"><tspan x="660" dy="0">Rules, checks and hooks, fitted</tspan><tspan x="660" dy="21.8">to your code. Takes minutes.</tspan></text>
+</svg>
