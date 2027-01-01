@@ -1,86 +1,103 @@
 # Contributing
 
-## Adding a new agent adapter
+## How poise is built
 
-The core harness is agent-agnostic. Adding a new agent means adding one
-directory — the core doesn't change.
+```
+poise/
+├── SKILL.md                 the protocol the agent follows (discovery, judgment, handoff)
+├── scripts/poise.py         the generator: detect, init, upgrade, doctor
+├── scripts/migrate_okf.py   one-time docs migration for pre-1.1 harnesses
+└── templates/
+    ├── core/                files every repo gets (scripts, docs, Makefile, lefthook)
+    └── agents/<agent>/      one adapter per agent
+```
+
+Two rules keep it maintainable:
+
+- **Rules are data.** Anything repo-specific lives in the generated
+  `poise.json`. Scripts and adapters read it through `scripts/_config.py`. If
+  you are about to add a `{{PLACEHOLDER}}` to a script or a hook, add a
+  `poise.json` key and a default in `_config.py.tmpl` instead.
+- **Logic lives in `scripts/*.py`, once.** An adapter is a thin shim that hands
+  the agent's hook input to a shared script and delivers the output on the
+  channel that agent reads. Do not reimplement a check inside an adapter.
+
+`poise.py` decides what is *managed* (rewritten on every upgrade), *authored*
+(written once, then the user's) and *merged* (existing content kept). A new
+template must be added to the right list there, or it will not ship.
+
+## Adding a new agent adapter
 
 ```
 templates/agents/<agent-name>/
-├── ADAPTER.md          # required — describes what this adapter provides
-└── ...                 # agent-specific config files
+├── ADAPTER.md          # required — what the adapter provides and how it reports back
+└── ...                 # hook shims or a plugin, with no project settings inside
 ```
 
-### ADAPTER.md format
+Then register its files in `poise.py` (`plan()`), and add tests that feed the
+agent's real hook input to the adapter.
 
-```markdown
-# <Agent Name> Adapter
+An adapter should wire these, each to the shared script:
 
-## What this provides
-- list of files generated and what each does
+| Moment | Script |
+|---|---|
+| Session start | `session_brief.py` |
+| New prompt | `nudge_plan.py` (also resets the per-task file count) |
+| Before a shell command | `guard_command.py` |
+| Before an edit | `require_plan.py --pretooluse` |
+| After an edit | `post_edit.py --hook` |
+| End of turn | `archive_plans.py --check`, `nudge_docs.py` |
 
-## What it requires
-- agent CLI / dependencies the user needs installed
+**Check where the agent delivers hook output.** A hook that prints to the
+wrong stream still runs and still exits 0, and the model never sees it. Read
+the agent's hook documentation for each event, then confirm in a live session.
 
-## Entry file
-Which file the agent reads first (AGENTS.md, CLAUDE.md, etc.)
+`ADAPTER.md` sections: What this provides, What it requires, Entry file, Hook
+mechanism, Configuration, Escape hatches, Known limitations. End with whether
+it was verified in a live session.
 
-## Hook mechanism
-How post-write enforcement is wired up for this agent
+## Changing SKILL.md
 
-## Known limitations
-Anything the adapter can't yet do
-```
+`SKILL.md` covers only what needs judgment. If a step can be done the same way
+every time, it belongs in `poise.py`.
 
-### Guidelines
-
-- **Hooks must output remediation messages** that can be read by the agent.
-  A hook that silently fails or prints a generic error is not useful.
-- **Commands are optional** but preferred where the agent supports them.
-  They allow garbage collection (`/sync-docs`) and plan creation (`/plan`)
-  to be triggered from within the agent session.
-- **Don't modify core templates** to support a specific agent. If a core
-  template needs to be agent-aware, it's a sign the feature belongs in
-  the adapter layer.
-
-## Improving the generator (SKILL.md)
-
-The SKILL.md is the generator logic. Changes to it affect all agents.
-
-- Phase 1 (Discovery) changes: be careful not to add questions that slow
-  down generation for obvious cases. Most repos have a clear layer model.
-- Phase 2 (Generation) changes: test with at least two different language
-  stacks before submitting.
-- Remediation messages: any improvement to specificity is welcome. The
-  quality of the linter output directly affects agent self-correction rate.
+- Discovery: do not add questions that slow down the obvious cases.
+- Remediation text: any gain in specificity is welcome. It is what the agent
+  reads when a rule fires.
+- The version lives in `SKILL.md`'s frontmatter and is read from there by
+  `poise.py`. Keep `.claude-plugin/plugin.json` at the same number (a test
+  checks this).
 
 ## Testing
 
-The generator protocol is a prompt; adapter behavior and installation have
-automated regression tests. Run them with Node.js 22.19+ and Python 3.10+:
+Run with Node.js 22.19+ and Python 3.10+:
 
 ```bash
 npm ci --ignore-scripts
 make test
 ```
 
-The suite renders the templates and drives them the way each agent does:
+Every test generates a real harness with `poise.py` and drives it the way an
+agent would:
 
-- **Core scripts** — the OKF bundle, plan capture and archival, and the Python
-  boundary checker run as real Python against a throwaway git repo.
-- **Claude Code and Codex** — the hook scripts run under Bash with the JSON
-  each agent sends on stdin; tests assert the exit code and the stream the
-  model actually reads.
+- **Generator** — detect, init, doctor, upgrade; merging into existing agent
+  settings; adopting a pre-`poise.json` harness.
+- **Boundary and style linters** — Python, TypeScript/JavaScript, Go and Rust
+  sources in a throwaway repo.
+- **Plan gate** — edit-time and commit-time, against a real git repo.
+- **Claude Code and Codex** — the hook shims run under Bash with the JSON each
+  agent sends on stdin; tests assert the exit code and the stream the model
+  reads.
 - **OpenCode and Pi** — the TypeScript adapters are typechecked against the
   pinned agent APIs (`@opencode-ai/plugin` 1.19.4, Pi 0.99.2) and their hooks
   are invoked with typed inputs. Pi also loads through its real extension
   loader and mutation queue.
-- **Installer** — exercised in isolated temporary directories.
+- **Installers** — `make install` and `install.sh`, in temporary directories.
 
-It requires no model credentials and does not modify personal installs. No
-test starts a live agent session, so when you change how a hook reports back,
-check the agent's hook documentation for what that event delivers to the
-model: a hook that prints to the wrong stream still runs and still exits 0.
+The suite needs no model credentials and does not touch personal installs. It
+does not start a live agent session; do that by hand when you change how a
+hook reports back.
+
 The pinned upstream Pi 0.99.2 test dependency currently shrinkwraps
 `brace-expansion` 5.0.9, which `npm audit` flags for denial-of-service issues.
 This is a dev-only upstream dependency, not shipped in generated harnesses;
@@ -90,16 +107,13 @@ still install the old version.
 
 Before submitting a PR:
 
-1. Run `make sync` (restart Codex / run `/reload` in Pi) so your edits are picked up by the agent you're testing with.
-2. Run the generator on a real repo in your target language.
-3. Run `make check-arch` on the output.
-4. Verify the AGENTS.md is under 100 lines.
-5. Verify every violation in `check-arch` output has a REMEDIATION line.
-6. For Pi, trust the generated project, `/reload`, verify the session brief,
-   third-source-file block, model-visible lint feedback, `/plan`, `/sync-docs`,
-   completed-plan archival, and all `POISE_*` escape hatches. Test print/RPC
-   mode without UI. Never claim non-Python architecture coverage from the
-   Python-only core checker.
+1. `make test`.
+2. `make sync` (restart Codex, `/reload` in Pi), then generate a harness in a
+   real repo in your target language.
+3. `python3 poise/scripts/poise.py doctor --repo <that repo>` reports nothing.
+4. Break a rule on purpose: the fix instruction must reach the agent in the
+   same turn, and `AGENTS.md` must be under 100 lines.
+5. Run `upgrade` twice: the second run must change nothing.
 
 ## License
 
