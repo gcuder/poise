@@ -10,6 +10,8 @@ poise/
 └── templates/
     ├── core/                files every repo gets (scripts, docs, Makefile, lefthook)
     └── agents/<agent>/      one adapter per agent
+
+dashboard/                   a separate package that shows a generated harness in the browser
 ```
 
 Two rules keep it maintainable:
@@ -25,6 +27,11 @@ Two rules keep it maintainable:
 `poise.py` decides what is *managed* (rewritten on every upgrade), *authored*
 (written once, then the user's) and *merged* (existing content kept). A new
 template must be added to the right list there, or it will not ship.
+
+The dashboard only reads what a harness offers. A new check or plan rule goes
+into the templates, never into `dashboard/`, which calls the repository's own
+scripts. A new `poise.json` key needs a field in `static/views/settings.js`, and
+an entry in `EDITABLE` and `problems()` in `settings.py`.
 
 ## Adding a new agent adapter
 
@@ -92,6 +99,9 @@ agent would:
   pinned agent APIs (`@opencode-ai/plugin` 1.19.4, Pi 0.99.2) and their hooks
   are invoked with typed inputs. Pi also loads through its real extension
   loader and mutation queue.
+- **Dashboard** — the server in front of a generated repo: access, answers,
+  settings, a plan review, and the page's Markdown reader. How it looks is
+  checked by hand, in light, dark and at phone width.
 - **Installers** — `make install` and `install.sh`, in temporary directories.
 
 The suite needs no model credentials and does not touch personal installs. It

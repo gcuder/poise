@@ -2,3 +2,6 @@
 node_modules/
 .pi-test-*/
 __pycache__/
+
+*.egg-info/
+/dashboard/build/
