@@ -339,6 +339,8 @@ test('the page belongs to its link: other hosts, origins and tokens are refused,
     assert.equal((await page.call('/api/decide', { body, headers })).status, 403, JSON.stringify(headers));
     assert.equal((await page.call('/api/review', { headers })).status, 403, JSON.stringify(headers));
   }
+  // A refused request announces that its connection closes, so the next one does not run into it.
+  assert.equal((await page.call('/api/decide', { body, headers: { 'X-Poise-Token': 'guess' } })).headers.connection, 'close');
   const html = await page.call('/', { headers: { 'X-Poise-Token': '' } });
   assert.equal(html.status, 200);
   assert.match(html.headers['content-security-policy'], /^default-src 'none'; script-src 'nonce-[\w-]+'; .*frame-ancestors 'none'$/);
