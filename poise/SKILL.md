@@ -430,8 +430,9 @@ approves. The agent gets the comments as the tool's result, revises, and submits
 again; what changed is marked.
 
 - A figure is static HTML, CSS and SVG in a fenced `poise-figure` block inside the
-  plan. It runs no scripts and loads nothing. `scripts/plan_visual.md` tells the
-  agent how to design them. Plans with too few figures or too many words are
+  plan. It runs no scripts and loads nothing. Every plan has the same look, in light
+  and dark, with bundled fonts. `scripts/plan_visual.md` tells the agent how to design
+  figures in it. Plans with too few figures or too many words are
   sent back before the user sees them.
 - Approval is written to the plan's frontmatter (`review:` and `verified:`, with
   the reviewer's git email) and is bound to the content. Ticking steps and
