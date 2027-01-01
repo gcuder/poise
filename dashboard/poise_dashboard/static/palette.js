@@ -3,7 +3,7 @@
 import { el, icon } from "./dom.js";
 import { groupOf, href, search } from "./model.js";
 
-const PAGES = [["Overview", "#/"], ["Docs", "#/docs"], ["Map of the docs", "#/docs?view=map"], ["Plans", "#/plans"], ["Quality", "#/quality"], ["Settings", "#/settings"]];
+const PAGES = [["Overview", "#/"], ["Docs", "#/docs"], ["Map of the docs", "#/docs?view=map"], ["Plans", "#/plans"], ["Decisions from all plans", "#/plans?view=decisions"], ["Quality", "#/quality"], ["Settings", "#/settings"]];
 
 export function openPalette(repo) {
   if (document.querySelector("dialog.palette")) return;

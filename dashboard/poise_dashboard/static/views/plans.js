@@ -1,19 +1,25 @@
 // Plans by whose turn it is, and one plan: the living file, or its review.
 
-import { copier, date, el, toast, when } from "../dom.js";
+import { actor, copier, date, el, plural, time, toast, when } from "../dom.js";
 import { post, token } from "../api.js";
-import { href, planDoc, progress, standing } from "../model.js";
+import { blocksOf, decided, href, planDoc, progress, settled, standing, story } from "../model.js";
+import { plain } from "../markdown.js";
+import { layerLine } from "../line.js";
 import { empty, head, section, state, steps, track } from "../parts.js";
-import { words } from "../reader.js";
+import { show, words } from "../reader.js";
 import { aside, body, notices } from "./docs.js";
 
-export function plans({ repo }) {
+const views = (now) => el("div", { class: "switch", role: "group", "aria-label": "Show" },
+  el("a", { href: "#/plans", "aria-current": now === "plans" && "true" }, "Plans"), el("a", { href: "#/plans?view=decisions", "aria-current": now === "decisions" && "true" }, "Decisions"));
+
+export function plans({ repo, query }) {
+  if (query.get("view") === "decisions") return decisions(repo);
   const by = (...keys) => repo.plans.filter((plan) => keys.includes(standing(plan).key));
   const ended = (plan) => planDoc(repo, plan).completed_at || planDoc(repo, plan).changed?.at || "";
   const done = by("completed").sort((a, b) => ended(b).localeCompare(ended(a)));
   const group = (id, title, list) => list.length > 0 && section(id, title, null, el("ul", { class: "rows" }, list.map((plan) => row(repo, plan))));
   const months = Map.groupBy(done, (plan) => (ended(plan) ? new Date(ended(plan)).toLocaleDateString("en-GB", { month: "long", year: "numeric" }) : "Undated"));
-  return { title: "Plans", node: el("div", { class: "page narrow" }, head("Plans", "Larger changes are written down before they are made."),
+  return { title: "Plans", node: el("div", { class: "page narrow" }, head("Plans", "Larger changes are written down before they are made.", repo.plans.length > 0 && views("plans")),
     !repo.plans.length && empty("No plans yet.", "Your agent writes one when a task touches more than a few source files. You can also ask for a plan."),
     group("yours", "Waiting for you", by("waiting", "unapproved")), group("live", "In progress", by("live", "revising")), group("left", "Left behind", by("finished", "stale", "cancelled")),
     done.length > 0 && section("completed", "Completed", null, [...months].map(([month, list]) => el("div", { class: "month" }, el("h3", {}, month), el("ul", {}, list.map((plan) => past(repo, plan))))))) };
@@ -25,14 +31,85 @@ function row(repo, plan) {
     doc.description && el("p", {}, doc.description), track(plan), el("p", { class: "sub" }, steps(plan), next && [". Next: ", words(next, { repo, path: plan.path })])));
 }
 
+// ── every decision ──────────────────────────────────────────────────────────
+
+let sought = ""; // stays while the page follows the files, and when the reader comes back
+function decisions(repo) {
+  const all = repo.plans.map((item) => ({ item, doc: planDoc(repo, item), entries: decided(repo, item) })).filter((group) => group.entries.length)
+    .sort((a, b) => settled(repo, b.item).localeCompare(settled(repo, a.item)));
+  const list = el("div", { class: "decisions" }), count = el("p", { class: "sub", role: "status" });
+  function draw() {
+    const asked = sought.toLowerCase().split(/\s+/).filter(Boolean);
+    const fits = (group, entry) => { const text = plain([group.doc.title, entry.question, entry.choice, entry.why, entry.rejected].join(" ")).toLowerCase(); return asked.every((word) => text.includes(word)); };
+    const found = all.map((group) => ({ ...group, entries: group.entries.filter((entry) => fits(group, entry)) })).filter((group) => group.entries.length);
+    const total = found.reduce((sum, group) => sum + group.entries.length, 0);
+    count.textContent = asked.length ? (total ? `${plural(total, "decision")} found` : "") : `${plural(total, "decision")} in ${plural(found.length, "plan")}`;
+    list.replaceChildren(...(found.length ? found.map((group) => decidedIn(repo, group)) : [empty(`No decision mentions “${sought.trim()}”.`, "")]));
+  }
+  const input = el("input", { id: "sought", type: "search", class: "find", placeholder: "Find a decision", "aria-label": "Find a decision", value: sought, autocomplete: "off", spellcheck: false, oninput: () => { sought = input.value; draw(); } });
+  draw();
+  return { title: "Decisions", node: el("div", { class: "page narrow" }, head("Decisions", "What was chosen in each plan, why, and what was turned down.", views("decisions")),
+    all.length ? [el("div", { class: "finder" }, input, count), list] : empty("No decisions yet.", "They come from the Decisions table and the Decision log of each plan.")) };
+}
+function decidedIn(repo, { item, doc, entries }) {
+  const context = { repo, path: item.path }, at = settled(repo, item);
+  return el("section", { class: "block" }, el("div", { class: "title" }, el("h2", {}, el("a", { href: href(repo, item.path) }, doc.title)), el("span", { class: "sub" }, item.active ? standing(item).label : "Completed", at && `, ${date(at)}`)),
+    el("ul", {}, entries.map((entry) => el("li", { class: "decision" },
+      el("p", { class: "sub" }, entry.question ? words(entry.question, context) : ["Decided during the work", entry.date && `, ${date(entry.date)}`]),
+      el("div", {}, el("p", { class: "strong" }, words(entry.choice, context)), entry.why && el("p", {}, words(entry.why, context)),
+        entry.rejected && el("p", { class: "sub" }, "Turned down: ", words(entry.rejected, context)))))));
+}
+
+// ── what a plan changes, on the layers ──────────────────────────────────────
+
+/** The Changes section: the line of layers, then every file in the order of the layers. */
+function changes(item, quality, context, written) {
+  const { files, whole } = item.changes, layers = quality?.layers.map((layer) => layer.name) ?? [], homes = Map.groupBy(files, (file) => file.home ?? "");
+  const touched = new Map(layers.filter((name) => homes.has(name)).map((name) => [name, homes.get(name)]));
+  const order = [...layers.filter((name) => homes.has(name)), ...[...homes.keys()].filter((name) => name && !layers.includes(name)).sort(), ...(homes.has("") ? [""] : [])];
+  return [
+    touched.size > 0 && el("div", { class: "card wide" }, layerLine(quality, touched)),
+    whole ? el("div", { class: "card filelist" }, order.map((name) => el("div", { class: "home" }, order.length > 1 && el("h3", {}, name || (layers.length ? "Outside the layers" : "Other files")),
+      el("ul", {}, homes.get(name).map((file) => el("li", {}, el("span", { class: `mono is-${file.state}` }, file.path), el("span", { class: `state is-${file.state}` }, file.state), file.note && el("p", { class: "sub" }, words(file.note, context))))))))
+      : show(written, context)];
+}
+/** The document, with its Changes section drawn. */
+function text(repo, doc, item, quality) {
+  const leave = (block) => block.kind === "text" && block.text === doc.description;
+  const all = blocksOf(doc), from = all.findIndex((block) => block.kind === "heading" && block.level === 2 && /^changes$/i.test(plain(block.text)));
+  if (from < 0 || !item.changes?.files.length) return body(repo, doc, leave);
+  const next = all.findIndex((block, n) => n > from && block.kind === "heading" && block.level <= 2), to = next < 0 ? all.length : next, context = { repo, path: doc.path };
+  const before = body(repo, doc, (block) => leave(block) || all.indexOf(block) > from), after = show(all.slice(to), context);
+  before.append(...[changes(item, quality, context, all.slice(from + 1, to)), after].flat(3).filter(Boolean));
+  return before;
+}
+
+// ── how it went ─────────────────────────────────────────────────────────────
+
+/** A plan that was completed with its review still open has nothing left to decide. */
+const reviewable = (item) => Boolean(item.review?.status) && (item.active || item.review.status !== "pending");
+
+function history(repo, item, to) {
+  const events = story(item);
+  const said = (round) => round.comments.length > 0 && el("details", {}, el("summary", {}, plural(round.comments.length, "comment")), el("ul", {}, round.comments.map((note) => el("li", {}, note.comment, note.quote && el("span", { class: "sub" }, plain(note.quote))))));
+  const line = (event) => {
+    if (event.kind === "sent") return [el("p", {}, event.round.status && reviewable(item) ? el("a", { href: `${to}/review` }, `Revision ${event.round.revision}`) : `Revision ${event.round.revision}`, " sent for review"), said(event.round)];
+    if (event.kind === "approved") return el("p", {}, el("b", {}, "Approved"), event.by && ` by ${actor(event.by)}`);
+    if (event.kind === "cancelled") return el("p", {}, "Review cancelled");
+    return [el("p", {}, event.commit.subject), el("p", { class: "sub" }, el("span", { class: "mono" }, event.commit.id), `, ${plural(event.commit.count, "file")}, ${event.commit.by}`)];
+  };
+  return events.length > 0 && section("history", "History", null, el("ol", { class: "story" }, events.map((event) => el("li", { class: event.kind }, el("div", {}, line(event)), event.at && time(event.at)))),
+    !item.review?.rounds?.length && item.approved && el("p", { class: "sub" }, "The review rounds are kept on the machine they happened on."));
+}
+
 // ── one plan ────────────────────────────────────────────────────────────────
 
-export function plan({ repo, refresh }, slug, reviewing) {
+export function plan({ repo, quality, refresh }, slug, reviewing) {
   const item = repo.plans.find((other) => other.slug === slug), to = `#/plans/${encodeURIComponent(slug)}`;
   if (!item) return { title: "Not found", node: el("div", { class: "page" }, empty("There is no such plan.", "", el("a", { href: "#/plans" }, "Show all plans"))) };
-  const doc = planDoc(repo, item), tabs = item.review?.status && el("div", { class: "switch", role: "group", "aria-label": "Show" },
+  const doc = planDoc(repo, item), tabs = reviewable(item) && el("div", { class: "switch", role: "group", "aria-label": "Show" },
     el("a", { href: to, "aria-current": !reviewing && "true" }, "Plan"), el("a", { href: `${to}/review`, "aria-current": reviewing && "true" }, "Review"));
-  if (reviewing && item.review?.status) {
+  if (reviewing && reviewable(item)) {
     return { title: `Review: ${doc.title}`, node: el("div", { class: "reviewing", data: { live: "" } }, el("div", { class: "strip" }, el("a", { href: "#/plans" }, "Plans"), el("b", {}, doc.title), tabs),
       repo.view_only && el("p", { class: "notice" }, "An agent started this dashboard, so a decision here is not accepted. Run poise-dashboard in your own terminal to approve or comment."),
       el("iframe", { title: `Review of ${doc.title}`, src: `/review/${encodeURIComponent(slug)}/#${token}` })) };
@@ -46,10 +123,10 @@ export function plan({ repo, refresh }, slug, reviewing) {
   return { title: doc.title, node: el("div", { class: "page reading" }, el("article", {},
     head(doc.title, doc.description, tabs, ask),
     el("div", { class: "card status" }, el("div", { class: "line" }, state(item), el("span", { class: "sub" }, item.active ? steps(item) : doc.completed_at && `Completed ${date(doc.completed_at)}`)), track(item),
-      item.review?.approval === "approved" && el("p", { class: "sub" }, `Approved${item.review.revision ? `, revision ${item.review.revision}` : ""}. Ticking steps keeps the approval, other edits need a new one.`),
+      item.review?.approval === "approved" && el("p", { class: "sub" }, `Approved${item.review.revision ? `, revision ${item.review.revision}` : ""}. ${item.active ? "Ticking steps keeps the approval, other edits need a new one." : ""}`),
       key === "waiting" && el("p", { class: "sub" }, `Revision ${item.review.revision}, sent ${when(item.review.submitted_at)}. `, el("a", { href: `${to}/review` }, "Read and decide")),
       item.active && item.missing.length > 0 && el("p", { class: "sub bad" }, `Still missing: ${item.missing.join(", ")}.`),
       item.active && item.open_questions.length > 0 && el("div", {}, el("p", { class: "sub bad" }, "Open questions:"), el("ul", {}, item.open_questions.map((text) => el("li", {}, words(text, { repo, path: item.path }))))),
       key === "stale" && copier("Copy a request for your agent", () => `Is the work in ${item.path} still open? If so, update the plan. If not, move it to docs/exec-plans/completed/.\n`, "Copied. Paste it to your agent.")),
-    notices({ ...doc, status: "" }), body(repo, doc, (block) => block.kind === "text" && block.text === doc.description)), aside(repo, doc)) };
+    notices({ ...doc, status: "" }), text(repo, doc, item, quality), history(repo, item, to)), aside(repo, doc)) };
 }

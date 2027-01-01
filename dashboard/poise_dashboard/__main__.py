@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import signal
 import sys
 import webbrowser
 from pathlib import Path
@@ -56,10 +57,15 @@ def main() -> int:
     if os.environ.get("SSH_CONNECTION"):
         print(f"From your own machine, forward the port first: ssh -L {dashboard.port}:127.0.0.1:{dashboard.port} <this host>\n")
     print("It is open." if opened else "Open the link in your browser.", "Press Ctrl-C to stop.", flush=True)
+    for name in ("SIGTERM", "SIGHUP"):  # a closed terminal ends it like Ctrl-C does
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), signal.default_int_handler)
     try:
         dashboard.serve()
     except KeyboardInterrupt:
         print()
+    finally:
+        dashboard.leave()
     return 0
 
 

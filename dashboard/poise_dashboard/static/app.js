@@ -13,16 +13,23 @@ import { settings, unsaved } from "./views/settings.js";
 const PAGES = [["", "Overview", "overview"], ["docs", "Docs", "docs"], ["plans", "Plans", "plans"], ["quality", "Quality", "quality"], ["settings", "Settings", "settings"]];
 const at = (id) => document.getElementById(id);
 const store = { repo: null, quality: null, problem: "", checking: false, checked: 0, lost: false, refresh, check };
-let shown = "", folded = new Set(JSON.parse(localStorage.getItem("poise-folded") ?? "[]"));
+let shown = "", asked = null, folded = new Set(JSON.parse(localStorage.getItem("poise-folded") ?? "[]"));
 
 // ── loading ─────────────────────────────────────────────────────────────────
 
 async function refresh() {
   store.repo = await get("/api/repository");
   render({ keep: true });
-  await check();
+  check().catch(() => {}); // takes longer than the rest; a lost server is noticed by watch()
 }
+let running = null;
 async function check() {
+  // Files may change while the checks run: then they run once more, never twice at a time.
+  if (running) { store.checking = "again"; return running; }
+  running = checks();
+  try { await running; } finally { running = null; }
+}
+async function checks() {
   store.checking = true;
   try {
     store.quality = await get("/api/quality");
@@ -31,17 +38,28 @@ async function check() {
   } catch (error) {
     if (!error.status) throw error;
     store.problem = error.message;
-  } finally { store.checking = false; }
+  }
+  const again = store.checking === "again";
+  store.checking = false;
   render({ keep: true });
+  if (again) await checks();
+}
+// An agent that submits a plan has it shown here instead of in a new tab, unless
+// that would take the person away from something unfinished.
+function free() {
+  const { page, rest } = route(), open = page === "plans" && rest[1] === "review" && store.repo.plans.find((item) => item.slug === rest[0]);
+  return !unsaved() && !document.querySelector("dialog[open]") && !(open && standing(open).key === "waiting");
 }
 async function watch() {
   for (;;) {
     await new Promise((done) => setTimeout(done, 1500));
     if (document.hidden) continue;
     try {
-      const { stamp } = await get("/api/stamp");
+      const { stamp, show } = await get(`/api/stamp${free() ? "?free=1" : ""}`);
       if (store.lost) { store.lost = false; render({ keep: true }); }
       if (stamp !== store.repo.stamp) await refresh();
+      if (asked !== null && show && show.at !== asked && free()) location.hash = `#/plans/${encodeURIComponent(show.slug)}/review`;
+      asked = show?.at ?? "";
     } catch (error) {
       if (error.status === 403) return broken(error);
       if (!error.status && !store.lost) { store.lost = true; render({ keep: true }); }

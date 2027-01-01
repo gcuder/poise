@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, writeFile, rm, realpath } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, writeFile, rm, realpath, utimes } from 'node:fs/promises';
 import { spawn, spawnSync } from 'node:child_process';
 import { request } from 'node:http';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { repo, generate, skill } from './fixtures.mjs';
 import { inline, parse } from '../dashboard/poise_dashboard/static/markdown.js';
-import { join as joinWords, nameOf, register, resolve, split } from '../dashboard/poise_dashboard/static/model.js';
+import { decided, join as joinWords, nameOf, register, resolve, split, story } from '../dashboard/poise_dashboard/static/model.js';
 
 // The dashboard's server in front of a generated repo. Plain HTTP plays the page.
 const MARKERS = ['POISE_AGENT', 'CLAUDECODE', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'CODEX_THREAD_ID', 'SSH_CONNECTION', 'CLAUDE_PROJECT_DIR'];
@@ -96,7 +96,8 @@ async function workspace(t, config = {}) {
       req.on('error', fail);
       req.end(data);
     });
-    return { call, text, port: url.port };
+    const stop = () => new Promise((done) => { child.on('exit', done); child.kill('SIGTERM'); });
+    return { call, text, port: url.port, stop };
   };
   return { root, put, env, start, config: async () => JSON.parse(await readFile(join(root, 'poise.json'), 'utf8')) };
 }
@@ -206,6 +207,138 @@ test('dashboard: a plan is sent, commented and approved like in the review tab',
   assert.equal((await call(`${at}api/decide`, { digest: view.digest, decision: 'approved', comments: [], general: '' })).status, 200);
   const [plan] = (await call('/api/repository')).json.plans;
   assert.equal(plan.review.approval, 'approved');
+});
+
+test('dashboard: a plan shows the files it changes, by layer', async (t) => {
+  const w = await workspace(t), { call } = await w.start();
+  await w.put('app/db/models.py', 'x = 1\n');
+  await w.put('app/db/old.py', 'x = 1\n');
+  const list = (text) => PLAN.replace('## Steps', `## Changes\n\n${text}\n\n## Steps`);
+  await w.put('docs/exec-plans/active/whole.md', list('- `app/db/models.py`: add a column; the new\n  one is `word`\n- `app/services/find.py`, `tests/test_find.py`: the search\n- `app/db/old.py`: removed\n- `app/api/find.py` — New route'));
+  await w.put('docs/exec-plans/active/partly.md', list('Mostly small things.\n\n- `app/db/models.py`: add a column\n- Tidy the `README.md`\n- `../outside.py`: no\n- `make test`: no'));
+  await w.put('docs/exec-plans/active/none.md', PLAN);
+  await w.put('docs/exec-plans/completed/done.md', list('- `app/db/gone.py`: add a column\n- `app/db/made.py`: new'));
+  const { plans } = (await call('/api/repository')).json, of = (slug) => plans.find((plan) => plan.slug === slug).changes;
+  assert.deepEqual(of('whole').files.map(({ path, state, home }) => [path, state, home]), [['app/db/models.py', 'changed', 'db'], ['app/services/find.py', 'new', 'services'],
+    ['tests/test_find.py', 'new', null], ['app/db/old.py', 'removed', 'db'], ['app/api/find.py', 'new', 'api']]);
+  assert.equal(of('whole').files[0].note, 'add a column; the new one is `word`');
+  assert.equal(of('whole').whole, true);
+  // What is not a list of files stays as it was written.
+  assert.deepEqual([of('partly').files.map((file) => file.path), of('partly').whole], [['app/db/models.py'], false]);
+  assert.deepEqual(of('none').files, []);
+  // A file of a completed plan may have moved since: that does not make it new.
+  assert.deepEqual(of('done').files.map((file) => file.state), ['changed', 'new']);
+});
+
+test('dashboard: a plan keeps its review rounds, approval and commits after it is completed', async (t) => {
+  const w = await workspace(t), { call } = await w.start();
+  const git = (...args) => { const done = spawnSync('git', ['-c', 'user.name=Mara', '-c', 'user.email=mara@example.com', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], { cwd: w.root, encoding: 'utf8' }); assert.equal(done.status, 0, done.stderr); };
+  const active = 'docs/exec-plans/active/add-search.md', completed = 'docs/exec-plans/completed/add-search.md', at = '/review/add-search/';
+  const plan = async () => (await call('/api/repository')).json.plans.find((item) => item.slug === 'add-search');
+  git('init', '-q');
+  await w.put(active, PLAN);
+  await w.put('app/db/find.py', 'x = 1\n');
+  assert.deepEqual([(await plan()).commits, (await plan()).review.rounds], [[], []]);
+  git('add', active, 'app/db/find.py'); git('commit', '-qm', 'feat: first step');
+  const decide = async (decision, comments) => {
+    assert.equal((await call(`${at}api/submit`, { again: true })).status, 200);
+    const { digest } = (await call(`${at}api/review`)).json;
+    assert.equal((await call(`${at}api/decide`, { digest, decision, comments, general: '' })).status, 200);
+  };
+  await decide('changes_requested', [{ target: 'decision:1', comment: 'Why not MySQL?' }]);
+  await w.put(active, PLAN.replace('No new service', 'We run it already'));
+  await decide('approved', []);
+  await w.put(completed, await readFile(join(w.root, active), 'utf8'));
+  await rm(join(w.root, active));
+  git('add', '-A', 'docs/exec-plans'); git('commit', '-qm', 'feat: last step');
+
+  const now = await plan();
+  assert.equal(now.active, false);
+  assert.deepEqual(now.review.rounds.map((round) => [round.revision, round.status, round.comments.map((item) => item.comment)]), [[1, '', ['Why not MySQL?']], [2, 'approved', []]]);
+  assert.ok(now.approved.by && now.approved.at);
+  assert.deepEqual(now.commits.map((commit) => commit.subject), ['feat: last step', 'feat: first step']);
+  assert.equal(now.commits[1].count, 2, 'code files of the commit count too');
+  assert.deepEqual(story({ commits: [{ at: '2026-01-03T00:00:00Z' }], approved: { at: '2026-01-02T00:00:00Z' }, review: { rounds: [{ at: '2026-01-01T00:00:00Z' }] } }).map((event) => event.kind), ['sent', 'approved', 'commit']);
+  // In a copied folder the files of the rounds are new. The rounds keep their order.
+  await utimes(join(w.root, '.poise/reviews/add-search/r1.md'), 4e9, 4e9);
+  const { rounds } = (await plan()).review;
+  assert.ok(rounds[0].at <= rounds[1].at, JSON.stringify(rounds.map((round) => round.at)));
+  // Without .poise, as on another machine, the rest is still there.
+  await rm(join(w.root, '.poise/reviews'), { recursive: true });
+  const other = await plan();
+  assert.deepEqual([other.review.rounds, other.commits.length, Boolean(other.approved)], [[], 2, true]);
+});
+
+test('dashboard: decisions are read from the plans', () => {
+  const read = (body) => decided({ documents: [{ path: 'p.md', body }] }, { path: 'p.md' });
+  const entries = read('# T\n\n## Decisions\n\n| Question | Choice | Why | Rejected |\n|---|---|---|---|\n| Where? | `pg` | Runs already | - |\n|  |  |  |  |\n\n## Steps\n\n| Question | Choice |\n|---|---|\n| no | no |\n\n## Decision log\n\n| Date | Decision | Rationale |\n|---|---|---|\n| 2026-01-02 | Later | Because |\n');
+  assert.deepEqual(entries, [{ question: 'Where?', choice: '`pg`', why: 'Runs already', rejected: '', date: '', later: false }, { question: '', choice: 'Later', why: 'Because', rejected: '', date: '2026-01-02', later: true }]);
+  assert.deepEqual(read('# T\n\n## Decisions\n\nNone.\n'), []);
+});
+
+// An agent's MCP server, with a browser that only writes down the links it is given.
+async function submit(w, t) {
+  const links = join(w.root, '.poise/links'), browser = join(w.root, 'browser.sh');
+  await writeFile(browser, `#!/bin/sh\nprintf '%s\\n' "$1" >> "${links}"\n`, { mode: 0o755 });
+  const child = spawn('python3', [join(w.root, 'scripts/plan_review.py')], { cwd: w.root, env: { ...w.env, BROWSER: `"${browser}" %s`, POISE_REVIEW_WAIT: '25' } });
+  t.after(() => child.kill('SIGKILL'));
+  child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'review_plan', arguments: { path: 'add-search' } } })}\n`);
+  const answer = new Promise((done) => { let text = ''; child.stdout.on('data', (chunk) => { text += chunk; if (text.includes('\n')) done(JSON.parse(JSON.parse(text).result.content[0].text)); }); });
+  return { answer, links: async () => (await readFile(links, 'utf8').catch(() => '')).split('\n').filter(Boolean) };
+}
+const until = async (what, check) => {
+  for (let i = 0; i < 300; i++) { const found = await check(); if (found) return found; await new Promise((done) => setTimeout(done, 50)); }
+  throw new Error(`waited too long for: ${what}`);
+};
+
+test('dashboard: an open dashboard shows the plan an agent submits, and no second tab opens', async (t) => {
+  const w = await workspace(t), { call, stop } = await w.start();
+  await w.put('docs/exec-plans/active/add-search.md', PLAN);
+  assert.equal((await call('/api/stamp?free=1')).json.show, null);
+  const agent = await submit(w, t);
+  const show = await until('the request', async () => (await call('/api/stamp?free=1')).json.show);
+  assert.equal(show.slug, 'add-search');
+  const { version, digest } = (await call('/review/add-search/api/review')).json;
+  const following = call(`/review/add-search/api/wait?version=${version}`); // as the page does while it is open
+  await new Promise((done) => setTimeout(done, 1000));
+  await call('/review/add-search/api/decide', { digest, decision: 'approved', comments: [], general: '' });
+  await following;
+  assert.equal((await agent.answer).status, 'approved');
+  assert.deepEqual(await agent.links(), []);
+  await stop();
+  await assert.rejects(readFile(join(w.root, '.poise/dashboard')), 'a stopped dashboard is not asked again');
+});
+
+test('dashboard: a tab opens as before when the dashboard is hidden, view only, or stopped during the review', async (t) => {
+  await Promise.all([
+    async () => { // running, but its page never said that it is on screen
+      const w = await workspace(t), { call } = await w.start();
+      await w.put('docs/exec-plans/active/add-search.md', PLAN);
+      await call('/api/stamp');
+      const agent = await submit(w, t);
+      await until('a tab', async () => (await agent.links()).length);
+    },
+    async () => {
+      const w = await workspace(t), { call } = await w.start({ CLAUDECODE: '1' });
+      await w.put('docs/exec-plans/active/add-search.md', PLAN);
+      await call('/api/stamp?free=1');
+      const agent = await submit(w, t);
+      await until('a tab', async () => (await agent.links()).length);
+    },
+    async () => {
+      const w = await workspace(t), { call, stop } = await w.start();
+      await w.put('docs/exec-plans/active/add-search.md', PLAN);
+      await call('/api/stamp?free=1');
+      const agent = await submit(w, t);
+      await until('the request', async () => (await call('/api/stamp?free=1')).json.show);
+      const { version } = (await call('/review/add-search/api/review')).json;
+      call(`/review/add-search/api/wait?version=${version}`).catch(() => {}); // ends with the server
+      await new Promise((done) => setTimeout(done, 1000));
+      assert.deepEqual(await agent.links(), []);
+      await stop();
+      await until('a tab', async () => (await agent.links()).length);
+    },
+  ].map((run) => run()));
 });
 
 test('dashboard: started by an agent, it only shows things', async (t) => {

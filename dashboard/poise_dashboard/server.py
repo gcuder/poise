@@ -58,6 +58,40 @@ class Dashboard:
     def serve(self) -> None:
         self.server.serve_forever(poll_interval=0.2)
 
+    # An agent that submits a plan looks here first, and opens a tab of its own only
+    # if nobody would see the plan. What the files mean is said in the repository's
+    # scripts/_review.py. View only, the dashboard never offers itself.
+
+    @property
+    def presence(self) -> Path:
+        return self.repo / ".poise" / "dashboard"
+
+    def offer(self) -> None:
+        """The page is on screen and free to show a plan."""
+        if not self.view_only and (self.repo / "scripts" / "plan_review.py").is_file():
+            self.presence.parent.mkdir(exist_ok=True)
+            self.presence.touch()
+
+    def watching(self, slug: str) -> None:
+        """The page shows this plan's review."""
+        home = self.repo / ".poise" / "reviews" / slug
+        if not self.view_only and (home / "state.json").is_file():
+            if not self.presence.exists():
+                self.presence.touch()
+            (home / "watched").touch()
+
+    def asked(self) -> dict | None:
+        """The plan an agent wants shown, and when it said so."""
+        try:
+            found = json.loads((self.repo / ".poise" / "show.json").read_text())
+            return {"slug": str(found["slug"]), "at": str(found["at"])}
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+
+    def leave(self) -> None:
+        if not self.view_only:
+            self.presence.unlink(missing_ok=True)
+
     def review_state(self, slug: str) -> dict:
         try:
             state = json.loads((self.repo / ".poise" / "reviews" / slug / "state.json").read_text())
@@ -146,7 +180,9 @@ class _Handler(BaseHTTPRequestHandler):
         if review:
             self._review_page(review.group(1), review.group(2), query)
         elif path == "/api/stamp":
-            self._json(200, {"stamp": self.app.stamp()})
+            self._json(200, {"stamp": self.app.stamp(), "show": self.app.asked()})
+            if "free" in query:  # after the answer: what is asked from now on is news to the page
+                self.app.offer()
         elif path == "/api/repository":
             stamp = self.app.stamp()  # taken first: a change while reading is then seen as news
             self._json(200, {**harness.call(self.app.repo, "repository"), "stamp": stamp, "view_only": self.app.view_only})
@@ -185,6 +221,7 @@ class _Handler(BaseHTTPRequestHandler):
         elif call == "api/wait":
             version, until = int(query.get("version") or 0), time.monotonic() + 20
             while time.monotonic() < until and self.app.review_state(slug).get("version") == version:
+                self.app.watching(slug)
                 time.sleep(0.25)
             self._json(200, {"version": self.app.review_state(slug).get("version")})
         elif call is None:

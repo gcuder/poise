@@ -83,6 +83,37 @@ export function standing(plan) {
 }
 export const progress = (plan) => ({ done: plan.steps.filter((step) => step.done).length, total: plan.steps.length, next: plan.steps.find((step) => !step.done)?.text ?? "" });
 
+/** What a plan decided: its Decisions table, and what was added while the work went on. */
+export function decided(repo, plan) {
+  const out = [];
+  let part = "";
+  for (const block of blocksOf(planDoc(repo, plan))) {
+    if (block.kind === "heading" && block.level <= 2) part = plain(block.text).toLowerCase();
+    if (block.kind !== "table" || (part !== "decisions" && part !== "decision log")) continue;
+    const at = (...names) => block.header.findIndex((name) => names.includes(plain(name).toLowerCase()));
+    const log = part === "decision log", columns = log ? { question: -1, choice: at("decision"), why: at("rationale", "why", "reason"), rejected: -1, date: at("date") }
+      : { question: at("question"), choice: at("choice", "decision"), why: at("why", "reason", "rationale"), rejected: at("rejected", "alternatives"), date: -1 };
+    for (const row of block.rows) {
+      const cell = (name) => { const text = row[columns[name]] ?? ""; return EMPTY.test(text) ? "" : text; };
+      const entry = { question: cell("question"), choice: cell("choice"), why: cell("why"), rejected: cell("rejected"), date: cell("date"), later: log };
+      if (entry.question || entry.choice) out.push(entry);
+    }
+  }
+  return out;
+}
+/** When a plan was last settled: completed, else approved, else written or changed. */
+export const settled = (repo, plan) => { const doc = planDoc(repo, plan); return doc.completed_at || plan.approved?.at || doc.generated.at || doc.changed?.at || ""; };
+
+/** Review rounds, the approval and the commits of a plan as one story, oldest first. */
+export function story(plan) {
+  const events = (plan.review?.rounds ?? []).flatMap((round) => [{ kind: "sent", at: round.at, round },
+    round.status === "cancelled" && { kind: "cancelled", at: round.decided_at }]);
+  if (plan.approved) events.push({ kind: "approved", at: plan.approved.at, by: plan.approved.by });
+  events.push(...plan.commits.map((commit) => ({ kind: "commit", at: commit.at, commit })));
+  const time = (event) => new Date(event.at).getTime() || 0;
+  return events.filter(Boolean).sort((a, b) => time(a) - time(b));
+}
+
 // ── what needs attention ────────────────────────────────────────────────────
 
 export const findings = (quality) => (quality ? [...quality.boundaries.violations, ...quality.style.violations] : []);
