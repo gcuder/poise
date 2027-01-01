@@ -158,7 +158,7 @@ test('dashboard: documents, plans and findings are what the harness reports', as
   assert.equal(poiseCli(w.root, 'upgrade').status, 0);
   const slop = (await call('api/quality')).json.slop;
   assert.deepEqual([slop.on, slop.groups, slop.notes], [true, ['evidence'], []]);
-  assert.deepEqual(slop.violations.map(({ path, line, text }) => [path, line, text]), [['app/services/load.py', 4, '`no-any-parameters`: Parameter `payload` leaves input unparsed.']]);
+  assert.deepEqual(slop.violations.map(({ path, line, text }) => [path, line, text]), [['app/services/load.py', 4, '`no-any-parameters` Parameter `payload` leaves input unparsed.']]);
   assert.match(slop.violations[0].fix, /^Accept a named domain type/);
 });
 
