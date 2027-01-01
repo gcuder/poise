@@ -28,6 +28,12 @@ Two rules keep it maintainable:
 (written once, then the user's) and *merged* (existing content kept). A new
 template must be added to the right list there, or it will not ship.
 
+poise ships no lint rules of its own beyond boundaries and style limits. A
+rule pack such as slop-guard stays in its own project: `poise.py` finds the
+copy in a repository (`slop_guard()`), proposes the `checks` entry that runs
+it and lists its directory under `vendored`. Support for another pack goes
+there, never into the templates.
+
 The dashboard only reads what a harness offers. A new check or plan rule goes
 into the templates, never into `dashboard/`, which calls the repository's own
 scripts. A new `poise.json` key needs a field in `static/views/settings.js`, and
@@ -103,6 +109,10 @@ agent would:
   settings, a plan review, and the page's Markdown reader. How it looks is
   checked by hand, in light, dark and at phone width.
 - **Installers** — `make install` and `install.sh`, in temporary directories.
+- **slop-guard** — the real rule packs, copied in by slop-guard's own installer
+  and run through a generated harness. Skipped unless `SLOP_GUARD_DIR` points
+  at a clone of [gcuder/slop-guard](https://github.com/gcuder/slop-guard); CI
+  runs it in a job of its own, on Python 3.12, which the Python pack needs.
 
 The suite needs no model credentials and does not touch personal installs. It
 does not start a live agent session; do that by hand when you change how a

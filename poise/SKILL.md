@@ -1,6 +1,6 @@
 ---
 name: poise
-version: "2.2.0"
+version: "2.3.0"
 description: >
   Keep coding agents on your project's rules. Poise reads your repository,
   writes its rules into AGENTS.md, and sets up hooks that check every edit,
@@ -181,10 +181,11 @@ has none, and say so in the handoff.
 rule pack for Python, TypeScript and JavaScript: untyped inputs, unchecked
 casts, swallowed exceptions, code smells. Its own skill copies it into a
 repository. poise does not contain or install it, it enforces it: `detect`
-finds a copy at `tools/slop_guard/` (Python) or `tools/oxlint/slop-guard/` (an
-Oxlint plugin), adds the command that runs it to `checks` and its directory to
-`vendored`. Its rules then run on every edited file and on the staged files at
-commit, like the formatter and linter.
+finds the copy wherever it was put (by default `tools/slop_guard/` for Python
+and `tools/oxlint/slop-guard/` for the Oxlint plugin), adds the command that
+runs it to `checks` and its directory to `vendored`. Its rules then run on
+every edited file and on the staged files at commit, like the formatter and
+linter.
 
 - *Found.* Run it once over the source, as `checks` will
   (`python3 -m tools.slop_guard <source dir>`, `npx oxlint <source dir>`), and
@@ -194,13 +195,17 @@ commit, like the formatter and linter.
   up first, as a plan of its own; narrow the pack (`select` under
   `[tool.slop-guard]` in `pyproject.toml`, fewer rules in the Oxlint config);
   or take the entry out of `checks` for now. Do not narrow it yourself to get
-  a clean run. The Python pack needs Python 3.12+.
+  a clean run.
+- The Python pack is written for Python 3.12+. If `python3` is older, put the project's
+  interpreter into the entry (`.venv/bin/python`); `doctor` checks this. The
+  Oxlint plugin only runs if an Oxlint config loads it under `jsPlugins`, which
+  `doctor` checks too.
 - *Not found*, in a Python, TypeScript or JavaScript repo. Say once in the
   summary that it can be added: `npx skills add gcuder/slop-guard`, then "set
   up slop-guard". Do not install it while generating the harness. Once it is
-  there, `poise.py doctor` names the two `poise.json` entries to add, and the
-  pack needs no commit hook of its own: the `checks` job in `lefthook.yml`
-  covers it.
+  there, `poise.py doctor` (and the `NOTE:` lines of `upgrade`) name the two
+  `poise.json` entries to add, and the pack needs no commit hook of its own:
+  the `checks` job in `lefthook.yml` covers it.
 
 `vendored` takes any directory of code copied in from elsewhere, not only
 this pack. No check runs on its files and the plan gate does not count them.
@@ -410,6 +415,9 @@ comments next to them:
   external-dependency tables, `TAGS`.
 - **docs/conventions.md** — ✅/❌ code examples for each restricted package and
   each enabled style rule, plus error-handling, secrets and test conventions.
+  With slop-guard in `checks`, name it here with the rule groups in force and
+  the command that lists them (`python3 -m tools.slop_guard --list-rules`), so
+  the agent knows the rules before it breaks one.
   Every `See docs/conventions.md#…` anchor used in a `remediation` must resolve
   to a section here, including `#secrets` (the command guard points at it).
 - **docs/workflows.md** — prerequisites, setup, test variants, deploy.
