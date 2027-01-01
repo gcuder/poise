@@ -7,15 +7,18 @@ those): which revision of a plan is under review, what the reviewer said, and
 whether the plan on disk is still the one that was approved.
 
   Approval   `review:` in the plan's frontmatter, so it is committed with the
-             plan. It holds a digest of the plan's body, diagrams included.
+             plan. It holds a digest of the plan's body, the figures included.
              Ticking steps and adding to the Decision log do not change the
              digest; any other edit does, and the plan needs a new review.
   Session    .poise/reviews/<plan>/ (gitignored): state.json, one file per
              submitted revision, and a lock held by the agent session that
              owns the review. Nothing is lost when that session dies.
 
-Diagrams are data, in a fenced `poise-visual` JSON block inside the plan. They
-are validated and laid out here, so the same plan always draws the same way.
+The reviewer reads one document: the plan, with figures standing where they
+explain it. A figure is static HTML, CSS and SVG that the agent designs, in a
+fenced `poise-figure` block inside the plan. It is checked here, and shown in a
+frame that runs no scripts and loads nothing. A `poise-theme` block sets the
+colours and fonts that the text and all figures share.
 
 This enforces a workflow. It is not a security boundary: a process with write
 access to the repo can forge an approval.
@@ -24,12 +27,12 @@ access to the repo can forge an approval.
 from __future__ import annotations
 
 import contextlib
-import difflib
 import hashlib
 import json
 import os
 import re
 import sys
+from html.parser import HTMLParser
 from pathlib import Path
 
 try:
@@ -41,22 +44,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _okf  # noqa: E402
 import _plans  # noqa: E402
 
-KINDS = ("architecture", "data_flow", "dependencies")
-CHANGES = ("added", "changed", "removed")
-MAX_DIAGRAMS, MAX_NODES, MAX_EDGES = 6, 40, 80
-ID = re.compile(r"^[\w.-]{1,40}$")
+MAX_FIGURE, MAX_FIGURE_WORDS, MAX_FIGURES, MIN_PARTS = 120_000, 90, 12, 2
+DRAWN = ("Summary", "Approach")  # sections that always need a figure
+MAX_PROSE_WORDS = 160  # in the sections that explain: Summary, Context and Approach together
+THEME = ("paper", "ink", "muted", "line", "accent", "display", "text")
 FENCE = re.compile(r"^(`{3,}|~{3,})\s*([\w-]*)")
 
 VISUAL_HELP = (
-    "Add one to three diagrams where they help the reader (architecture, data flow, component "
-    "dependencies) as fenced ```poise-visual blocks under a `## Diagrams` heading. Each block is JSON: "
-    '{"diagrams": [{"id": "arch", "title": "Search path", "kind": "architecture", '
-    '"nodes": [{"id": "api", "label": "Search API", "detail": "one or two sentences", '
-    '"files": ["app/api/search.py"], "change": "added"}], '
-    '"edges": [{"from": "api", "to": "db", "label": "reads", "change": "added"}]}]}. '
-    "`kind` is architecture, data_flow or dependencies. `change` (added, changed or removed) marks what the "
-    "plan alters and draws the before/after view; leave it out for what stays. At most "
-    f"{MAX_NODES} nodes per diagram. Do not repeat steps or decisions there."
+    "The user reads the plan as one document in which pictures explain and text only fills in. Put a fenced "
+    "```poise-figure block (static HTML, CSS and inline SVG; no scripts) in every section where something can be "
+    "shown: what changes, how it works, each choice, the order of work, the risks. Design the figures for this plan "
+    "the way you would design an artifact, and do not repeat in text what a figure shows. Read "
+    "scripts/plan_visual.md before you write the plan."
 )
 
 
@@ -79,7 +78,7 @@ def _body(text: str) -> str:
 
 def digest(text: str) -> str:
     """Identity of a plan's design: the body without progress and decision log.
-    A diagram counts wherever it stands, because the page shows all of them."""
+    A figure counts wherever it stands, because the reviewer sees all of them."""
     kept: list[str] = []
     in_log = False
     fence = ""
@@ -87,7 +86,7 @@ def digest(text: str) -> str:
     for line in _body(text).splitlines():
         mark = FENCE.match(line)
         if mark and not fence:
-            fence, drawing = mark.group(1), mark.group(2) == "poise-visual"
+            fence, drawing = mark.group(1), mark.group(2) in ("poise-figure", "poise-theme")
         elif fence and line.strip().startswith(fence) and not line.strip().strip(fence[0]):
             fence = ""
         elif not fence and (heading := _plans.SECTION_RE.match(line)):
@@ -217,7 +216,8 @@ def submit(path: Path) -> dict:
     except (OSError, UnicodeDecodeError) as error:
         raise Invalid(f"cannot read {path.name}: {error}") from error
     now = digest(text)
-    visuals(text)  # raises Invalid, before anything is opened for a person
+    figures(text)  # raises Invalid, before anything is opened for a person
+    theme(text)
     missing = _plans.missing_sections(_body(text))
     if missing:
         raise Invalid(f"the plan is missing: {', '.join(missing)}. Fill them in from docs/exec-plans/template.md.")
@@ -335,7 +335,7 @@ def _cells(line: str) -> list[str]:
 
 
 def outline(text: str) -> list[dict]:
-    """The plan's Markdown as sections of addressable blocks. Diagrams are left out."""
+    """The plan's Markdown as sections of addressable blocks, figures in their place."""
     lines = _plans.COMMENT_RE.sub("", _body(text)).splitlines()
     sections: list[dict] = []
     counts: dict[str, int] = {}
@@ -372,7 +372,9 @@ def outline(text: str) -> list[dict]:
                 code.append(lines[i])
                 i += 1
             i += 1
-            if fence.group(2) != "poise-visual":
+            if fence.group(2) == "poise-figure":
+                blocks.append({"id": number("figure"), "kind": "figure", "text": f"Figure in {current['title']}", "html": "\n".join(code)})
+            elif fence.group(2) != "poise-theme":
                 blocks.append({"id": number(slug), "kind": "code", "text": "\n".join(code)})
             continue
         if line.startswith("#"):
@@ -414,200 +416,125 @@ def outline(text: str) -> list[dict]:
     return sections
 
 
-def _string(value: object, where: str, limit: int, required: bool = False) -> str:
-    if value is None and not required:
-        return ""
-    if not isinstance(value, str) or (required and not value.strip()):
-        raise Invalid(f"{where} must be a {'non-empty ' if required else ''}string.")
-    if len(value) > limit:
-        raise Invalid(f"{where} is longer than {limit} characters.")
-    return value.strip()
+class _Figure(HTMLParser):
+    """Reads one figure: what can be commented on, and what it may not hold.
+
+    The browser is what keeps a figure harmless (a sandbox without scripts and
+    a content policy without network). The refusals here tell the agent early,
+    so the user never opens a plan with pieces missing.
+    """
+
+    BANNED = {"script", "iframe", "frame", "object", "embed", "link", "base", "form", "portal"}
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.parts: dict[str, str] = {}
+        self.words = 0
+        self.problems: list[str] = []
+        self.silent = ""  # inside <style> or <title>, which are not shown
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in self.BANNED or (tag == "meta" and any(name == "http-equiv" for name, _ in attrs)):
+            self.problems.append(f"<{tag}> is not allowed")
+        if tag in ("style", "title"):
+            self.silent = tag
+        for name, raw in attrs:
+            value = (raw or "").strip()
+            if name.startswith("on"):
+                self.problems.append(f"{name}= on <{tag}>: scripts do not run")
+            elif name in ("src", "href", "xlink:href", "srcset", "poster") and not value.startswith(("#", "data:image/")):
+                self.problems.append(f"{name}={value[:60]!r}: nothing is loaded from outside; draw it or inline it")
+            elif name == "style":
+                self._css(value)
+            elif name == "data-part" and value:
+                self.parts[f"part:{_slugify(value)}"] = value[:120]
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.handle_starttag(tag, attrs)
+        self.silent = ""
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == self.silent:
+            self.silent = ""
+
+    def handle_data(self, data: str) -> None:
+        if self.silent == "style":
+            self._css(data)
+        elif not self.silent:
+            self.words += sum(1 for word in data.split() if any(c.isalnum() for c in word))
+
+    def _css(self, css: str) -> None:
+        if re.search(r"@import|url\(\s*['\"]?(?!['\"]?(#|data:))", css, re.I):
+            self.problems.append("CSS loads something from outside; use system fonts and inline data")
+        if re.search(r"\d[sld]?v(h|min|max|b)\b", css, re.I):
+            self.problems.append("CSS uses vh, vmin or vmax; a figure is as tall as its content, so size by content, rem or vw")
 
 
-def _keys(item: object, allowed: set[str], where: str) -> dict:
-    if not isinstance(item, dict):
-        raise Invalid(f"{where} must be an object.")
-    unknown = sorted(set(item) - allowed)
-    if unknown:
-        raise Invalid(f"{where} has unknown key(s) {', '.join(unknown)}. Allowed: {', '.join(sorted(allowed))}.")
-    return item
-
-
-def _change(item: dict, where: str) -> str:
-    change = item.get("change")
-    if change is not None and change not in CHANGES:
-        raise Invalid(f"{where}.change must be one of {', '.join(CHANGES)}, or left out.")
-    return change or ""
-
-
-def _list(value: object, where: str, limit: int, least: int = 0) -> list:
-    if not isinstance(value, list) or not least <= len(value) <= limit:
-        raise Invalid(f"{where} must be a list of {least} to {limit} entries.")
-    return value
-
-
-def visuals(text: str) -> list[dict]:
-    """Every diagram in the plan, validated and laid out. Raises Invalid."""
-    raw: list = []
+def _blocks(text: str, kind: str) -> list[str]:
+    """The contents of every fenced block of one kind."""
+    found: list[str] = []
     block: list[str] | None = None
     fence = ""
     for line in _body(text).splitlines():
         mark = FENCE.match(line)
-        if block is None and not fence and mark:
+        if not fence and mark:
             fence = mark.group(1)
-            block = [] if mark.group(2) == "poise-visual" else None
+            block = [] if mark.group(2) == kind else None
         elif fence and line.strip().startswith(fence) and not line.strip().strip(fence[0]):
             if block is not None:
-                try:
-                    data = json.loads("\n".join(block))
-                except ValueError as error:
-                    raise Invalid(f"a poise-visual block is not valid JSON: {error}") from error
-                raw += _list(_keys(data, {"diagrams"}, "a poise-visual block").get("diagrams"), "diagrams", MAX_DIAGRAMS)
+                found.append("\n".join(block))
             block, fence = None, ""
         elif block is not None:
             block.append(line)
     if block is not None:
-        raise Invalid("a poise-visual block is not closed with ```.")
-    _list(raw, "diagrams", MAX_DIAGRAMS)
-    found = [_diagram(item, f"diagrams[{n}]") for n, item in enumerate(raw)]
-    if len({d["id"] for d in found}) != len(found):
-        raise Invalid("two diagrams share an id.")
+        raise Invalid(f"the {kind} block is not closed with {fence}.")
     return found
 
 
-def _diagram(raw: object, where: str) -> dict:
-    item = _keys(raw, {"id", "title", "kind", "nodes", "edges"}, where)
-    name = item.get("id")
-    if not isinstance(name, str) or not ID.match(name):
-        raise Invalid(f"{where}.id must be letters, digits, `_`, `.` or `-`, at most 40.")
-    if item.get("kind") not in KINDS:
-        raise Invalid(f"{where}.kind must be one of {', '.join(KINDS)}.")
-    nodes, edges, seen = [], [], set()
-    for n, raw_node in enumerate(_list(item.get("nodes"), f"{where}.nodes", MAX_NODES, 1)):
-        at = f"{where}.nodes[{n}]"
-        node = _keys(raw_node, {"id", "label", "detail", "group", "files", "change"}, at)
-        if not isinstance(node.get("id"), str) or not ID.match(node["id"]):
-            raise Invalid(f"{at}.id must be letters, digits, `_`, `.` or `-`, at most 40.")
-        if node["id"] in seen:
-            raise Invalid(f"{at}.id `{node['id']}` is used twice.")
-        seen.add(node["id"])
-        files = [_string(f, f"{at}.files", 200, True) for f in _list(node.get("files") or [], f"{at}.files", 30)]
-        nodes.append({"id": node["id"], "target": f"node:{name}/{node['id']}",
-                      "label": _string(node.get("label"), f"{at}.label", 60, True),
-                      "detail": _string(node.get("detail"), f"{at}.detail", 600),
-                      "group": _string(node.get("group"), f"{at}.group", 30), "files": files, "change": _change(node, at)})
-    used: dict[str, int] = {}
-    for n, raw_edge in enumerate(_list(item.get("edges") or [], f"{where}.edges", MAX_EDGES)):
-        at = f"{where}.edges[{n}]"
-        edge = _keys(raw_edge, {"from", "to", "label", "detail", "change"}, at)
-        ends = edge.get("from"), edge.get("to")
-        for end in ends:
-            if not isinstance(end, str) or end not in seen:
-                raise Invalid(f"{at} points at `{end}`, which is not a node in this diagram.")
-        if ends[0] == ends[1]:
-            raise Invalid(f"{at} links `{ends[0]}` to itself.")
-        target = f"edge:{name}/{ends[0]}->{ends[1]}"
-        used[target] = used.get(target, 0) + 1
-        edges.append({"from": ends[0], "to": ends[1], "target": target + (f"#{used[target]}" if used[target] > 1 else ""),
-                      "label": _string(edge.get("label"), f"{at}.label", 40),
-                      "detail": _string(edge.get("detail"), f"{at}.detail", 600), "change": _change(edge, at)})
-    return layout({"id": name, "title": _string(item.get("title"), f"{where}.title", 100, True),
-                   "kind": item["kind"], "nodes": nodes, "edges": edges})
+def figures(text: str) -> list[dict[str, str]]:
+    """The commentable parts of each figure, in order. Raises Invalid."""
+    found = _blocks(text, "poise-figure")
+    problems = []
+    drawn = {section["title"]: any(block["kind"] == "figure" for block in section["blocks"]) for section in outline(text)}
+    problems += [f"{title} has no ```poise-figure block: draw it, and every other section where something can be shown"
+                 for title in DRAWN if not drawn.get(title, True)]  # a missing section is reported by its own check
+    if len(found) > MAX_FIGURES:
+        problems.append(f"the plan has {len(found)} figures, and the limit is {MAX_FIGURES}")
+    parts = []
+    for n, html in enumerate(found, 1):
+        figure = _Figure()
+        figure.feed(html)
+        figure.close()
+        wrong = list(dict.fromkeys(figure.problems))
+        if len(html) > MAX_FIGURE:
+            wrong.append(f"it is {len(html)} characters long, and the limit is {MAX_FIGURE}")
+        if figure.words > MAX_FIGURE_WORDS:
+            wrong.append(f"it has {figure.words} words, and the limit is {MAX_FIGURE_WORDS}: show it instead of writing it")
+        if len(figure.parts) < MIN_PARTS:
+            wrong.append(f"{len(figure.parts)} of its elements carry data-part=\"<short name>\", and at least {MIN_PARTS} are needed: "
+                         "mark what the user may want to comment on")
+        problems += [f"figure {n}: {problem}" for problem in wrong]
+        parts.append(figure.parts)
+    words = sum(len(block["text"].split()) for section in outline(text) if section["slug"] in ("summary", "context", "approach")
+                for block in section["blocks"] if block["kind"] in ("text", "item"))
+    if words > MAX_PROSE_WORDS:
+        problems.append(f"Summary, Context and Approach hold {words} words of text, and the limit is {MAX_PROSE_WORDS}: "
+                        "draw what can be drawn and cut what a figure already shows")
+    if problems:
+        raise Invalid("the plan cannot be shown yet: " + "; ".join(problems[:6]) + ". See scripts/plan_visual.md.")
+    return parts
 
 
-NODE_W, NODE_H, ROW_GAP, BEND_H = 172, 66, 28, 14
-
-
-def layout(diagram: dict) -> dict:
-    """Left-to-right layers: an edge points right unless it closes a cycle."""
-    names = [node["id"] for node in diagram["nodes"]]
-    out: dict[str, list[str]] = {name: [] for name in names}
-    for edge in diagram["edges"]:
-        out[edge["from"]].append(edge["to"])
-
-    # Depth-first: an edge back to a node still on the stack closes a cycle.
-    back, state, order = set(), dict.fromkeys(names, 0), []
-    for root in names:
-        stack = [(root, iter(out[root]))] if not state[root] else []
-        if stack:
-            state[root] = 1
-        while stack:
-            name, rest = stack[-1]
-            following = next(rest, None)
-            if following is None:
-                state[name] = 2
-                order.append(name)
-                stack.pop()
-            elif state[following] == 1:
-                back.add((name, following))
-            elif state[following] == 0:
-                state[following] = 1
-                stack.append((following, iter(out[following])))
-    layer = dict.fromkeys(names, 0)
-    for name in reversed(order):
-        for following in out[name]:
-            if (name, following) not in back:
-                layer[following] = max(layer[following], layer[name] + 1)
-
-    # Edges across several layers bend around the nodes between: one unit per layer.
-    columns: list[list[str]] = [[] for _ in range(max(layer.values()) + 1)]
-    for name in names:
-        columns[layer[name]].append(name)
-    links: list[tuple[str, str]] = []
-    chains = []
-    for n, edge in enumerate(diagram["edges"]):
-        low, high = sorted((edge["from"], edge["to"]), key=lambda name: layer[name])
-        chain = [low]
-        for level in range(layer[low] + 1, layer[high]):
-            bend = f"\0{n}.{level}"
-            columns[level].append(bend)
-            chain.append(bend)
-        chain.append(high)
-        links += list(zip(chain, chain[1:]))
-        chains.append(chain)
-    left: dict[str, list[str]] = {}
-    right: dict[str, list[str]] = {}
-    for a, b in links:
-        right.setdefault(a, []).append(b)
-        left.setdefault(b, []).append(a)
-
-    # Order each column by where its neighbours sit, sweeping both ways.
-    for sweep in range(8):
-        forward = sweep % 2 == 0
-        near = left if forward else right
-        for column in columns if forward else reversed(columns):
-            place = {name: i / max(1, len(c) - 1) if len(c) > 1 else 0.5 for c in columns for i, name in enumerate(c)}
-            column.sort(key=lambda name: (sum(place[o] for o in near[name]) / len(near[name])) if near.get(name) else place[name])
-
-    height = lambda name: BEND_H if name.startswith("\0") else NODE_H  # noqa: E731
-    tall = [sum(height(name) + ROW_GAP for name in column) - ROW_GAP for column in columns]
-    labels = [0] * len(columns)
-    for edge in diagram["edges"]:
-        first = min(layer[edge["from"]], layer[edge["to"]])
-        labels[first] = max(labels[first], len(edge["label"]))
-    spot: dict[str, tuple[float, float]] = {}
-    x = 0.0
-    for n, column in enumerate(columns):
-        y = (max(tall) - tall[n]) / 2
-        for name in column:
-            spot[name] = (x, y + height(name) / 2)
-            y += height(name) + ROW_GAP
-        x += NODE_W + max(56, min(300, 34 + labels[n] * 6.5))
-    for node in diagram["nodes"]:
-        cx, cy = spot[node["id"]]
-        node.update(x=round(cx), y=round(cy - NODE_H / 2), w=NODE_W, h=NODE_H)
-    pairs = {(edge["from"], edge["to"]) for edge in diagram["edges"]}
-    for edge, chain in zip(diagram["edges"], chains):
-        reverse = layer[edge["from"]] > layer[edge["to"]]
-        # Keep a request and its reply, and their labels, apart.
-        shift = (13 if reverse else -13) if (edge["to"], edge["from"]) in pairs else 0
-        points = [[round(spot[chain[0]][0] + NODE_W), round(spot[chain[0]][1] + shift)]]
-        for name in chain[1:-1]:
-            points += [[round(spot[name][0]), round(spot[name][1])], [round(spot[name][0] + NODE_W), round(spot[name][1])]]
-        points.append([round(spot[chain[-1]][0]), round(spot[chain[-1]][1] + shift)])
-        edge["points"] = points[::-1] if reverse else points
-    diagram.update(width=round(max(at for at, _ in spot.values()) + NODE_W), height=round(max(tall)))
-    return diagram
+def theme(text: str) -> dict[str, str]:
+    """The plan's own colours and fonts: `--name: value;` lines. Raises Invalid."""
+    out = {}
+    for name, value in re.findall(r"--([\w-]+)\s*:\s*([^;\n]+)", "\n".join(_blocks(text, "poise-theme"))):
+        if name not in THEME:
+            raise Invalid(f"--{name} is not part of poise-theme. It has: {', '.join('--' + known for known in THEME)}.")
+        if len(value) > 160 or not re.fullmatch(r"[\w\s#%.,()'\"/+-]+", value) or "url" in value.lower():
+            raise Invalid(f"--{name} in poise-theme must be a plain colour or a list of font names.")
+        out[name] = value.strip()
+    return out
 
 
 def targets(text: str) -> dict[str, str]:
@@ -620,58 +547,54 @@ def targets(text: str) -> dict[str, str]:
                 found.update({row["id"]: " | ".join(row["cells"])[:300] for row in block["rows"]})
             else:
                 found[block["id"]] = block["text"][:300]
-    for diagram in visuals(text):
-        label = {node["id"]: node["label"] for node in diagram["nodes"]}
-        found.update({node["target"]: f"{node['label']} (in \"{diagram['title']}\")" for node in diagram["nodes"]})
-        found.update({edge["target"]: f"{label[edge['from']]} → {label[edge['to']]}"
-                      + (f": {edge['label']}" if edge["label"] else "") + f" (in \"{diagram['title']}\")"
-                      for edge in diagram["edges"]})
+    for parts in figures(text):
+        found.update(parts)
     return found
 
 
-def view(slug: str) -> dict:
-    """All the page needs to draw the review."""
+def view(slug: str, revision: int = 0) -> dict:
+    """All the page needs to show the review, or an earlier revision of the plan.
+
+    Blocks that were not in the revision before are marked, so a reader can go
+    straight to what the agent changed.
+    """
     state = load(slug)
-    text = (review_dir(slug) / f"r{state['revision']}.md").read_text()
+    number = revision or state["revision"]
+    text = (review_dir(slug) / f"r{number}.md").read_text()
+    sections = outline(text)
+    for block in (block for section in sections if section["slug"] == "changes" for block in section["blocks"]):
+        if block["kind"] == "item":
+            block["files"], block["note"] = _files(block["text"])
+    before = review_dir(slug) / f"r{number - 1}.md"
+    if before.is_file():
+        known = {_signature(block) for section in outline(before.read_text()) for block in section["blocks"]}
+        rows = {tuple(row["cells"]) for section in outline(before.read_text()) for block in section["blocks"]
+                for row in block.get("rows", [])}
+        for block in (block for section in sections for block in section["blocks"]):
+            block["changed"] = _signature(block) not in known
+            for row in block.get("rows", []):
+                row["changed"] = tuple(row["cells"]) not in rows
     meta = _okf.split(text)[0] or {}
     return {
         **{key: state.get(key) for key in ("plan", "revision", "digest", "status", "version", "feedback", "drafts", "submitted_at")},
-        "title": str(meta.get("title") or _okf.first_title(_body(text)) or slug),
-        "repo": _plans.project_dir().name, "sections": outline(text), "diagrams": visuals(text),
+        "shown": number, "title": str(meta.get("title") or _okf.first_title(_body(text)) or slug),
+        "repo": _plans.project_dir().name, "theme": theme(text), "sections": sections,
         "open_questions": len(_plans.open_questions(_body(text))),
     }
 
 
-def _prose(text: str) -> list[str]:
-    """Body lines without diagram blocks, which are compared as data."""
-    kept, skipping = [], False
-    for line in _body(text).strip().splitlines():
-        if line.startswith("```poise-visual"):
-            skipping = True
-        elif skipping:
-            skipping = not line.startswith("```")
-        elif not re.fullmatch(r"[|:\s-]*-[|:\s-]*\|", line):  # a table's ruler says nothing
-            kept.append(line.rstrip())
-    return kept
+def _files(text: str) -> tuple[list[dict], str]:
+    """`path`, `path`: note -> the files, each new, changed or removed, and the note."""
+    found = re.match(r"((?:`[^`\s]+`(?:\s*,\s*and\s+|\s*,\s*|\s+and\s+)?)+)\s*(?:[:\u2014\u2013-]\s*)?(.*)", text)
+    if not found:
+        return [], text
+    note = found.group(2)
+    gone = re.match(r"(removed?|deleted?)\b", note, re.IGNORECASE)
+    root = _plans.project_dir()
+    return [{"path": path, "state": "removed" if gone else "changed" if (root / path).exists() else "new"}
+            for path in re.findall(r"`([^`]+)`", found.group(1))], note
 
 
-def compare(slug: str, old: int, new: int) -> dict:
-    """What changed between two submitted revisions: prose lines and diagram parts."""
-    before, after = ((review_dir(slug) / f"r{int(n)}.md").read_text() for n in (old, new))
-    lines = []
-    for line in list(difflib.unified_diff(_prose(before), _prose(after), lineterm="", n=2))[2:]:
-        kind = {"+": "added", "-": "removed", "@": "gap"}.get(line[:1], "same")
-        lines.append({"kind": kind, "text": "" if kind == "gap" else line[1:]})
-    parts = []
-    was, now = ({item["target"]: (d, kind, item) for d in visuals(text) for kind in ("nodes", "edges") for item in d[kind]}
-                for text in (before, after))
-    names_was, names_now = targets(before), targets(after)
-    fields = ("label", "detail", "group", "files", "change")
-    for target in [*was, *(t for t in now if t not in was)]:
-        if target not in now:
-            parts.append({"kind": "removed", "text": names_was[target]})
-        elif target not in was:
-            parts.append({"kind": "added", "text": names_now[target], "target": target})
-        elif any(was[target][2].get(f) != now[target][2].get(f) for f in fields):
-            parts.append({"kind": "changed", "text": names_now[target], "target": target})
-    return {"from": int(old), "to": int(new), "lines": lines, "parts": parts}
+def _signature(block: dict) -> str:
+    return json.dumps([block["kind"], block.get("text"), block.get("html"), block.get("details"),
+                       [row["cells"] for row in block.get("rows", [])]])

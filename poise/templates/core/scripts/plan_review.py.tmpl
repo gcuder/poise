@@ -28,6 +28,7 @@ import json
 import os
 import secrets
 import select
+import socketserver
 import sys
 import threading
 import time
@@ -53,6 +54,15 @@ OWNER = _review.Owner()
 
 # ── the page ─────────────────────────────────────────────────────────────────
 
+class _Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def server_bind(self) -> None:
+        # HTTPServer looks up this machine's name here, which can take half a minute.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 class Page:
     """Serves one plan's review until it is closed."""
 
@@ -63,8 +73,7 @@ class Page:
         self.watching = 0       # browser tabs holding a long poll
         self.seen = 0.0
         self.by_hand = False
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), type("Handler", (_Handler,), {"page": self}))
-        self.server.daemon_threads = True
+        self.server = _Server(("127.0.0.1", 0), type("Handler", (_Handler,), {"page": self}))
         self.port = self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True).start()
 
@@ -142,17 +151,15 @@ class _Handler(BaseHTTPRequestHandler):
         query = {key: values[0] for key, values in parse_qs(url.query).items()}
         if url.path == "/":
             nonce = secrets.token_urlsafe(16)
-            policy = (f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; connect-src 'self'; "
-                      "img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+            policy = (f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; connect-src 'self'; "
+                      "img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
             html = (HERE / "plan_review.html").read_text(encoding="utf-8").replace("__NONCE__", nonce)
             self._send(200, html.encode(), "text/html; charset=utf-8", {"Content-Security-Policy": policy})
         elif url.path == "/api/review":
             self.page.seen = time.monotonic()
-            self._json(200, _review.view(slug))
+            self._json(200, _review.view(slug, int(query.get("revision") or 0)))
         elif url.path == "/api/wait":
             self._wait(int(query.get("version") or 0))
-        elif url.path == "/api/compare":
-            self._json(200, _review.compare(slug, int(query["from"]), int(query["to"])))
         else:
             self._json(404, {"error": "Not found."})
 
@@ -392,7 +399,7 @@ def review_text(text: str, by: str, again: str, stop: threading.Event, beat=None
     slug = capture_plan.slug_of(text)
     if not slug:
         raise _review.Invalid("the plan needs a title: start it with `# <title>`.")
-    _review.visuals(text)
+    _review.figures(text)
     # Before the file is written: another session may have this very plan open.
     if not OWNER.claim(slug):
         return answer("busy", _review.load(slug), slug, again)

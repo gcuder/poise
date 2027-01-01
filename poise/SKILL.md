@@ -423,12 +423,16 @@ All four get the same behaviour from the same scripts:
 #### Plan review (`plan_gate.review: true`)
 
 The agent submits its plan with one MCP tool, `review_plan`. The user's browser
-opens a page with the plan and its diagrams, where they comment on boxes,
-connections, steps and decisions, ask for changes, or approve. The agent gets
-the comments as the tool's result, revises, and submits again.
+opens it as one illustrated document: figures the agent designed for this change,
+each in the section it explains, with text only where a picture cannot do it. The
+user clicks any part of a figure or any line to comment, asks for changes, or
+approves. The agent gets the comments as the tool's result, revises, and submits
+again; what changed is marked.
 
-- Diagrams are data: a fenced `poise-visual` JSON block inside the plan. The
-  page draws them. The tool's description tells the agent the format.
+- A figure is static HTML, CSS and SVG in a fenced `poise-figure` block inside the
+  plan. It runs no scripts and loads nothing. `scripts/plan_visual.md` tells the
+  agent how to design them. Plans with too few figures or too many words are
+  sent back before the user sees them.
 - Approval is written to the plan's frontmatter (`review:` and `verified:`, with
   the reviewer's git email) and is bound to the content. Ticking steps and
   adding to the Decision log keep it; any other edit needs a new review.
