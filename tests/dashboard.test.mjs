@@ -474,7 +474,9 @@ test('dashboard: says what to do where there is no harness', async (t) => {
 
 test('dashboard: the command is called poise', async () => {
   const run = (arg) => spawnSync('python3', ['-m', 'poise_dashboard', arg], { encoding: 'utf8', env: { ...process.env, PYTHONPATH: join(repo, 'dashboard'), PYTHONDONTWRITEBYTECODE: '1' } }).stdout;
-  assert.match(run('--version'), /^poise \d+\.\d+\.\d+\n$/);
+  const version = /^version: "(.+)"$/m.exec(await readFile(join(skill, 'SKILL.md'), 'utf8'))[1];
+  assert.equal(run('--version'), `poise ${version}\n`, 'released together, so they have one number');
+  assert.equal(JSON.parse(await readFile(join(repo, '.claude-plugin/plugin.json'), 'utf8')).version, version);
   assert.match(run('--help'), /^usage: poise /);
   assert.match(await readFile(join(repo, 'dashboard/pyproject.toml'), 'utf8'), /\[project\.scripts\]\npoise = "poise_dashboard\.__main__:main"/);
 });

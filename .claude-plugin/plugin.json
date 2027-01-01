@@ -1,7 +1,7 @@
 {
   "name": "poise",
   "description": "Generate an agent harness for any repository: rules handed to the agent, boundary and style checks with fix instructions, a plan gate, and hooks for Claude Code, Codex, OpenCode and Pi.",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "author": { "name": "gcuder" },
   "homepage": "https://github.com/gcuder/poise",
   "repository": "https://github.com/gcuder/poise",
