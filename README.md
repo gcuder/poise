@@ -44,6 +44,7 @@ generate harness for this repo
 | | |
 |---|---|
 | Claude Code plugin | `claude plugin marketplace add gcuder/poise`, then `claude plugin install poise@poise` |
+| [skills.sh](https://skills.sh/gcuder/poise) | `npx skills add gcuder/poise` |
 | From a clone | `make install`, later `make sync` after a `git pull` |
 | Update | Run the install line again |
 | Remove | Download `install.sh` and run `sh install.sh --uninstall`, or `make uninstall` from a clone |

@@ -1,0 +1,15 @@
+{
+  "$schema": "https://skills.sh/schemas/skills.sh.schema.json",
+  "groupings": [
+    {
+      "title": "Keep your coding agent on track",
+      "description": "Poise reads your repository, writes its rules down for the agent, checks every edit and says how to fix it, and asks for a plan before large changes. For Claude Code, Codex, OpenCode and Pi.",
+      "skills": [
+        "poise"
+      ]
+    }
+  ],
+  "redirects": {
+    "harness-generator": "poise"
+  }
+}
