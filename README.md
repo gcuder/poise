@@ -110,7 +110,7 @@ Everything poise enforces is data in `poise.json`. To change a rule, edit it. No
 
 [slop-guard](https://github.com/gcuder/slop-guard) is a separate pack of lint rules for Python, TypeScript and JavaScript: untyped inputs, unchecked casts, swallowed exceptions, code smells. Add it with `npx skills add gcuder/slop-guard` and say `set up slop-guard`.
 
-poise finds the copy in `tools/` and runs it like your linter: on each file after an edit, and on the staged files at commit. The copied rule files are listed under `vendored` in `poise.json`, so no check runs on them and they never count towards a plan. `poise doctor` tells you if the pack is there but not running.
+poise finds the copy and runs it like your linter: on each file after an edit, and on the staged files at commit. The copied rule files are listed under `vendored` in `poise.json`, so no check runs on them and they never count towards a plan. `poise doctor` tells you if the pack is there but not running, or if your `python3` is older than the 3.12 it is written for.
 
 ### See it all in your browser
 

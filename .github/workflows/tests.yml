@@ -24,3 +24,25 @@ jobs:
           python-version: '3.10'
       - run: npm ci --ignore-scripts
       - run: make test
+
+  # The real slop-guard packs, copied in by slop-guard's own installer and run
+  # through a generated harness. Fails when the two projects drift apart.
+  slop-guard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: gcuder/slop-guard
+          path: .slop-guard
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: npm ci --ignore-scripts
+      - run: node --test tests/slop-guard.test.mjs
+        env:
+          SLOP_GUARD_DIR: ${{ github.workspace }}/.slop-guard

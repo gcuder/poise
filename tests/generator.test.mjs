@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, writeFile, rm, realpath, access, readdir } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, writeFile, rm, realpath, access, readdir, chmod } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { repo, skill, poiseCli, generate, baseConfig } from './fixtures.mjs';
+import { repo, skill, poiseCli, generate, baseConfig, slopGuardPack } from './fixtures.mjs';
 
 // The generator script: detect → init → doctor → upgrade. No agent, no model.
 const ALL = ['claude-code', 'codex', 'opencode', 'pi'];
@@ -65,40 +65,61 @@ test('detect proposes no lint or format command for a tool the repo does not hav
   assert.deepEqual(config.commands, { run: '', test: 'npm test', lint: '', typecheck: '', format: '', deploy: '' });
 });
 
+async function copyPack(w, kind, to) {
+  for (const [name, text] of Object.entries(slopGuardPack[kind])) await w.put(`${to}/${name}`, text);
+}
+
 test('a vendored slop-guard pack is run as a check, and its own files are not the project\'s source', async (t) => {
   const w = await workspace(t);
   await w.put('pyproject.toml', '[project]\nname = "shop"\n');
   await w.put('app/db/models.py', 'x = 1\n');
-  await w.put('tools/slop_guard/__main__.py', 'raise SystemExit(0)\n');
-  await w.put('tools/oxlint/slop-guard/index.ts', 'export default {};\n');
+  await copyPack(w, 'python', 'tools/slop_guard');
+  await copyPack(w, 'oxlint', 'tools/oxlint/slop-guard');
+  await copyPack(w, 'python', 'lint/guard'); // the installer's --target
+  await copyPack(w, 'python', '.claude/skills/install-slop-guard/assets/python'); // the skill's own copy is no install
   const detected = w.cli('detect');
   const config = JSON.parse(detected.stdout);
-  assert.deepEqual(config.checks.map((c) => [c.extensions[0], c.command, ...c.args]).slice(-2),
-    [['.py', 'python3', '-m', 'tools.slop_guard', '{file}'], ['.ts', 'npx', 'oxlint', '{file}']]);
-  assert.deepEqual(config.vendored, ['tools/slop_guard', 'tools/oxlint/slop-guard']);
+  assert.deepEqual(config.checks.map((c) => [c.extensions[0], c.command, ...c.args]).slice(-3),
+    [['.py', 'python3', '-m', 'lint.guard', '{file}'], ['.ts', 'npx', 'oxlint', '{file}'], ['.py', 'python3', '-m', 'tools.slop_guard', '{file}']]);
+  assert.deepEqual(config.vendored, ['lint/guard', 'tools/oxlint/slop-guard', 'tools/slop_guard']);
   assert.match(detected.stderr, /candidates for `layers`, most basic first\): app\/db\n/);
   assert.match(detected.stderr, /slop-guard found in tools\/slop_guard: `checks` runs it on every edited file/);
 });
 
-test('doctor says when a vendored slop-guard pack is not run, not loaded or not listed', async (t) => {
+test('doctor and upgrade say when a vendored slop-guard pack is not run, not loaded or not listed', async (t) => {
   const w = await workspace(t);
   await generate(w.root);
   const slop = () => w.cli('doctor').stdout.split('\n').filter((line) => line.includes('slop-guard'));
   assert.deepEqual(slop(), []);
-  await w.put('tools/slop_guard/__main__.py', 'raise SystemExit(0)\n');
-  await w.put('tools/oxlint/slop-guard/index.ts', 'export default {};\n');
+  await copyPack(w, 'python', 'tools/slop_guard');
+  await copyPack(w, 'oxlint', 'tools/oxlint/slop-guard');
   const missing = slop().join('\n');
   assert.match(missing, /vendored in tools\/slop_guard but nothing in `checks` runs it: add \{"extensions": \["\.py"\], "command": "python3", "args": \["-m", "tools\.slop_guard", "\{file\}"\]\} to poise\.json/);
   assert.match(missing, /vendored in tools\/slop_guard but `vendored` does not list it, so its files are checked and counted by the plan gate/);
   assert.match(missing, /vendored in tools\/oxlint\/slop-guard but no Oxlint config loads it, so its rules do not run: add it under `jsPlugins` in \.oxlintrc\.json/);
+  assert.match(w.cli('upgrade').stdout, /NOTE: slop-guard is vendored in tools\/slop_guard but nothing in `checks` runs it/);
 
   await w.put('.oxlintrc.json', '{"jsPlugins": [{"name": "slop-guard", "specifier": "./tools/oxlint/slop-guard/index.ts"}]}');
   const config = await w.json('poise.json');
   config.vendored = ['tools'];
-  config.checks = [{ extensions: ['.py'], command: '.venv/bin/python', args: ['-m', 'tools.slop_guard', '{file}'] },
+  config.checks = [{ extensions: ['.py'], command: 'python3', args: ['-m', 'tools.slop_guard', '{file}'] },
     { extensions: ['.ts'], command: 'npx', args: ['oxlint', '{file}'] }];
   await w.put('poise.json', JSON.stringify(config));
-  assert.deepEqual(slop(), []);
+  const python = spawnSync('python3', ['-c', 'import sys; raise SystemExit(sys.version_info < (3, 12))']).status === 0;
+  assert.equal(slop().length, python ? 0 : 1);
+  assert.doesNotMatch(w.cli('upgrade').stdout, /slop-guard/);
+
+  // The pack is written for Python 3.12: an older interpreter in the entry is named, with the way out.
+  await w.put('bin/python3.9', '#!/bin/sh\necho 9\n');
+  await chmod(join(w.root, 'bin/python3.9'), 0o755);
+  config.checks[0].command = 'bin/python3.9';
+  await w.put('poise.json', JSON.stringify(config));
+  assert.match(slop().join('\n'), /^- slop-guard is written for Python 3\.12 or newer, and `bin\/python3\.9` is 3\.9: it can fail where it should report a finding\. Put a newer interpreter in that `checks` entry, such as \.venv\/bin\/python$/);
+
+  // `python3 -m` cannot reach a pack below a folder that is no plain name.
+  await copyPack(w, 'python', 'dev-tools/slop_guard');
+  assert.match(slop().join('\n'), /vendored in dev-tools\/slop_guard but cannot be run from there: .* Move it, for example to tools\/slop_guard/);
+  assert.equal(JSON.parse(w.cli('detect').stdout).vendored.includes('dev-tools/slop_guard'), true);
 
   config.vendored = ['../elsewhere'];
   await w.put('poise.json', JSON.stringify(config));
