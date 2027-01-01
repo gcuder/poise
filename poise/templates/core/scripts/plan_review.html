@@ -9,17 +9,18 @@
 /* The look of every plan. The page and the agent's figures share this sheet. */
 :root {
   --plane: #f6f7f9; --surface: #ffffff; --ink: #16181d; --ink-2: #5d6370; --line: #e3e6eb; --axis: #c3c8d0;
-  --accent: #257de0; --accent-soft: #84b9f3; --wash: #eef4fd; --on-accent: #ffffff;
+  --accent: #257de0; --accent-soft: #84b9f3; --wash: #edf3ff; --on-accent: #ffffff;
+  --button: #235de4; --bar: #3975ec; --link: #2161a9;
   --loss: #ec4647; --loss-wash: #fdf0f0; --orange: #f47230; --green: #00b894; --good-text: #006c10; --bad-text: #b42324;
-  --font-display: "Newsreader", Georgia, "Times New Roman", serif;
-  --font-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display: "Geist", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-body: "Geist", system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --plane: #0b0b0b; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c; --line: #303030; --axis: #474747;
-    --accent: #338ced; --accent-soft: #1757ac; --wash: #14253b;
+    --accent: #338ced; --accent-soft: #1757ac; --wash: #17294a; --link: #68a8ee;
     --loss: #eb6263; --loss-wash: #331a1b; --orange: #e76624; --green: #00a888; --good-text: #53c556; --bad-text: #f08a8a;
     color-scheme: dark;
   }
@@ -44,37 +45,29 @@ svg text { font-family: var(--font-body); font-size: 13px; fill: currentColor; }
 </style>
 <style>
 [hidden] { display: none !important; }
-body { background: var(--plane); }
+body { background: var(--surface); font-size: 15px; }
 button, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; background: none; border: 0; padding: 0; text-align: inherit; }
 button:disabled { opacity: .45; cursor: default; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-#doc { display: flex; flex-direction: column; gap: 46px; max-width: 960px; min-height: 100vh; margin: 0 auto; padding: clamp(32px, 6vw, 56px) 20px 140px; overflow-x: clip; }
-#doc header, #doc section { display: flex; flex-direction: column; gap: 16px; }
-h1, h2 { margin: 0; font-family: var(--font-display); font-weight: 600; letter-spacing: -.01em; text-wrap: balance; }
-h1 { font-size: clamp(32px, 5vw, 44px); line-height: 1.1; }
-h2 { font-size: 26px; line-height: 1.2; }
-h3 { margin: 0; font: 600 15px/1.35 var(--font-body); }
+#doc { display: flex; flex-direction: column; gap: 32px; max-width: 1080px; margin: 0 auto; padding: 38px 20px 32px; overflow-x: clip; }
+#doc header { display: flex; flex-direction: column; gap: 9px; } #doc section { display: flex; flex-direction: column; gap: 12px; }
+h1, h2 { margin: 0; font-weight: 600; text-wrap: balance; }
+h1 { font-size: 30px; line-height: 1.3; letter-spacing: -.018em; }
+h2 { font-size: 18px; line-height: 1.35; }
+h3 { margin: 0; font: 600 15px/1.4 var(--font-body); }
 p { margin: 0; }
-a { color: var(--accent); text-underline-offset: 2px; }
+a { color: var(--link); text-underline-offset: 2px; }
 pre { margin: 0; overflow: auto; font: 13px/1.55 var(--font-mono); }
-footer { padding-top: 16px; border-top: 1px solid var(--line); color: var(--ink-2); font-size: 14px; overflow-wrap: anywhere; }
-.eyebrow { color: var(--ink-2); font-size: 13px; font-weight: 500; line-height: 1.3; letter-spacing: .04em; text-transform: uppercase; }
-.lede { font-size: 18px; }
-.card { padding: 20px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+footer { padding-top: 16px; border-top: 1px solid var(--line); color: var(--ink-2); font-size: 13px; overflow-wrap: anywhere; }
+.eyebrow { color: var(--ink-2); font-size: 14px; font-weight: 450; line-height: 1.3; }
+.lede { color: var(--ink-2); font-size: 16px; }
+.card { padding: 22px; border: 1px solid var(--line); border-radius: 11px; background: var(--surface); }
 .card.changed { border-color: var(--accent); }
 .caption { margin-top: 14px; color: var(--ink-2); font-size: 14px; }
 .figure { position: relative; }
 iframe { display: block; width: 100%; height: 240px; border: 0; background: transparent; }
-
-/* What this plan amounts to, before reading it. */
-.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-top: 8px; }
-.tile { display: flex; flex-direction: column; gap: 3px; padding: 15px 18px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
-.tile:hover { border-color: var(--axis); }
-.tile span { color: var(--ink-2); font-size: 13px; }
-.tile b { font-size: 32px; font-weight: 600; line-height: 1.1; }
-.tile .bad { color: var(--bad-text); font-weight: 600; }
 
 /* Everything that takes a comment: a line of the plan, or a part of a figure. */
 .line { position: relative; padding-right: 32px; cursor: pointer; }
@@ -91,25 +84,21 @@ p.line { max-width: calc(68ch + 32px); }
 .spot.noted { outline: 2px solid var(--orange); outline-offset: 3px; }
 .count { position: absolute; right: -12px; top: -13px; min-width: 22px; height: 22px; padding: 0 6px; border-radius: 11px; font-size: 12px; line-height: 22px; text-align: center; }
 
-/* Rows in a card: decisions, files, steps, tables and lists share one rhythm. */
-.rows { display: flex; flex-direction: column; padding-top: 10px; padding-bottom: 10px; }
+/* Decisions, files, steps, tables and lists share one rhythm: rows between thin lines. */
+.rows { display: flex; flex-direction: column; } .card.rows { padding: 0; border: 0; border-radius: 0; } .scope .card.rows, .scope .card { padding: 20px 22px; border: 1px solid var(--line); border-radius: 11px; }
 .row { display: grid; gap: 4px 20px; padding-top: 11px; padding-bottom: 11px; border-bottom: 1px solid var(--line); font-size: 15px; }
-.row.line { padding-right: 0; } .row.line::before { inset: 0 -8px; } .row > .ask { right: -16px; top: 9px; }
-.row:last-child { border-bottom: 0; }
-.row.top { padding: 4px 0 8px; border-bottom-color: var(--axis); color: var(--ink-2); font-size: 13px; font-weight: 600; }
+.row.line { padding-right: 0; } .row.line::before { inset: 0 -10px; } .row > .ask { right: -16px; top: 9px; }
+.row.top { padding: 4px 0 8px; color: var(--ink-2); font-size: 13px; font-weight: 500; }
 .row .more { color: var(--ink-2); font-size: 14px; }
 .choice { grid-template-columns: 5fr 7fr 7fr; }
 .choice .box { padding: 10px 13px; line-height: 1.45; }
 .choice .box p + p { margin-top: 2px; font-size: 14px; }
 .choice .new { color: var(--ink); } .choice .new p + p { color: var(--ink-2); }
 .choice b { font-weight: 600; }
-.step { grid-template-columns: 28px minmax(0, 1fr) minmax(0, 1fr); gap: 4px 14px; }
-.step.line { border-bottom: 0; padding-bottom: 15px; }
-.stop { width: 28px; height: 28px; border: 1.5px solid var(--accent); border-radius: 50%; background: var(--wash); font-size: 13px; font-weight: 600; line-height: 25px; text-align: center; font-variant-numeric: tabular-nums; }
-.ticked .stop { background: var(--accent); color: var(--on-accent); }
-.step .road { position: absolute; left: 13px; top: 42px; bottom: -8px; width: 1.5px; background: var(--axis); }
-.step:last-child .road { display: none; }
-.step .what { font-weight: 600; padding-top: 2px; } .step .more { padding-top: 3px; }
+.step { grid-template-columns: 20px minmax(0, 1fr) minmax(0, 300px); align-items: center; gap: 4px 12px; min-height: 76px; }
+.stop { display: flex; color: var(--ink-2); font-size: 14px; font-weight: 500; font-variant-numeric: tabular-nums; } .stop .sign { color: var(--good-text); }
+.step .what { font-weight: 550; } .step .more { font-size: 13px; } .step .check { display: flex; gap: 14px; color: var(--ink-2); font-size: 14px; } .step .check .more { font-size: 14px; } .check .sign { margin-top: 2px; } .check p::first-letter { text-transform: uppercase; } .step code { padding: 0; background: none; font: inherit; }
+.sign { width: 17px; height: 17px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .file { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); padding-top: 6px; padding-bottom: 6px; border-bottom: 0; }
 .row.folder { padding: 10px 0 2px; border-bottom: 0; color: var(--ink-2); font: 13px/1.5 var(--font-mono); }
 .leaf { display: flex; align-items: center; gap: 8px; font: 500 14px/1.6 var(--font-mono); overflow-wrap: anywhere; }
@@ -130,28 +119,25 @@ p.line { max-width: calc(68ch + 32px); }
 .cells.wide { grid-template-columns: 2fr 3fr; }
 .cells > :first-child { font-weight: 500; }
 
-/* One bar for everything the reviewer does. */
-#dock { position: fixed; z-index: 3; left: 50%; bottom: 20px; transform: translateX(-50%); display: flex; align-items: center; gap: 8px; max-width: calc(100vw - 24px); padding: 8px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); box-shadow: 0 1px 2px rgb(0 0 0 / .05), 0 12px 32px -8px rgb(0 0 0 / .22); font-size: 14px; white-space: nowrap; }
-#dock button { min-height: 36px; border-radius: 8px; }
-.track { display: flex; align-items: center; gap: 2px; padding: 0 8px 0 10px; margin-right: 2px; border-right: 1px solid var(--line); color: var(--ink-2); }
-.track button { min-width: 30px; margin-left: 2px; text-align: center; font-weight: 500; font-variant-numeric: tabular-nums; }
-.track button:hover { background: var(--plane); }
-.track button[aria-pressed=true] { background: var(--wash); color: var(--ink); font-weight: 600; }
-.icon { display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; color: var(--ink-2); }
-.icon:hover, .icon[aria-pressed=true] { background: var(--plane); color: var(--ink); }
-.icon svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
-.main, .second { padding: 0 16px; border-radius: 8px; font-weight: 600; }
-.main { background: var(--accent); color: var(--on-accent); } .main:hover { background: color-mix(in srgb, var(--accent) 88%, black); }
-.second { box-shadow: inset 0 0 0 1px var(--axis); } .second:hover { background: var(--plane); }
-.said { padding: 0 14px 0 8px; font-weight: 600; } .said.approved { color: var(--good-text); }
+/* One line for everything the reviewer does. It stays in view, and ends the page. */
+#dock { position: sticky; z-index: 3; bottom: 0; max-width: 1080px; margin: 0 auto; padding: 0 20px; background: var(--surface); font-size: 14px; }
+#dock > div { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 20px 0; border-top: 1px solid var(--line); } #dock .room { flex: 1; }
+#dock button { min-height: 34px; }
+.track { display: flex; align-items: center; gap: 2px; color: var(--ink-2); font-size: 13px; }
+.track button { min-width: 30px; margin-left: 2px; border-radius: 7px; text-align: center; font-weight: 500; font-variant-numeric: tabular-nums; } .track button:hover { background: var(--plane); }
+.track button[aria-pressed=true] { background: var(--wash); color: var(--link); font-weight: 600; }
+.icon { display: inline-flex; align-items: center; gap: 12px; color: var(--ink-2); font-weight: 500; } .icon:hover, .icon[aria-pressed=true] { color: var(--ink); }
+.main, .second { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 34px; padding: 0 13px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); font-size: 13px; font-weight: 550; } .second:hover { border-color: var(--axis); background: var(--plane); } :is(.main, .second) .sign { width: 15px; height: 15px; }
+.main { border-color: transparent; background: var(--button); color: var(--on-accent); } .main:hover { background: color-mix(in srgb, var(--button) 86%, black); }
+#dock:has(.said) { padding-block: 12px 20px; } #dock .said { padding: 18px; border: 0; border-radius: 8px; background: var(--plane); font-size: 15px; font-weight: 500; } .said > .sign { width: 20px; height: 20px; color: var(--ink-2); } .said.approved > .sign { color: var(--good-text); }
 
 .pop { position: fixed; z-index: 4; width: 330px; max-width: calc(100vw - 24px); padding: 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); box-shadow: 0 1px 2px rgb(0 0 0 / .05), 0 16px 40px -8px rgb(0 0 0 / .25); font-size: 14px; }
 .pop .quote { margin: 0 0 8px; font-weight: 600; overflow-wrap: anywhere; }
 .pop .ends { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 10px; }
 .pop .ends button { min-height: 34px; }
-#notes { right: 20px; bottom: 88px; max-height: calc(100vh - 120px); overflow: auto; width: 350px; }
+#notes { left: max(20px, calc(50vw - 520px)); bottom: 84px; max-height: calc(100vh - 120px); overflow: auto; width: 350px; }
 textarea { display: block; width: 100%; min-height: 76px; padding: 8px 10px; resize: vertical; border: 1px solid var(--axis); border-radius: 8px; background: var(--surface); }
-label { display: block; margin-bottom: 4px; font-weight: 600; }
+label { display: block; margin-bottom: 6px; font-weight: 600; }
 .note { margin: 0 0 12px; padding-left: 12px; border-left: 2px solid var(--orange); }
 .note button.to { display: block; max-width: 100%; color: var(--ink-2); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .note p { margin: 2px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -169,15 +155,13 @@ label { display: block; margin-bottom: 4px; font-weight: 600; }
 .pop .was { margin: 0 0 10px; max-height: 130px; overflow: auto; }
 .broken { max-width: 60ch; margin: 15vh auto; padding: 0 24px; }
 @media (max-width: 720px) {
-  #doc { gap: 38px; padding-bottom: 170px; }
-  .card { padding: 16px; } .rows { padding-top: 6px; padding-bottom: 6px; }
-  .tiles { grid-template-columns: 1fr 1fr; }
+  #doc { gap: 28px; padding: 22px 16px; } #dock { padding: 0 16px; } #dock > div { gap: 10px; padding: 12px 0; }
+  h1 { font-size: 26px; } .card { padding: 16px; }
   .row.top { display: none; }
   .choice, .file, .cells, .cells.wide { grid-template-columns: minmax(0, 1fr); } .choice { gap: 8px; }
-  .step { grid-template-columns: 28px minmax(0, 1fr); } .step > :nth-child(3) { grid-column: 2; }
+  .step { grid-template-columns: 20px minmax(0, 1fr); } .step > :nth-child(3) { grid-column: 2; }
   .inside .more { padding-left: 20px; }
-  #dock { flex-wrap: wrap; justify-content: center; width: max-content; }
-  #notes { left: 12px; right: 12px; width: auto; bottom: 126px; }
+  #notes { left: 12px; right: 12px; width: auto; bottom: 110px; }
 }
 </style>
 </head>
@@ -209,10 +193,19 @@ function el(name, props = {}, ...children) {
   node.append(...children.flat(3).filter((child) => child !== null && child !== undefined && child !== false));
   return node;
 }
+// From Lucide (lucide.dev, ISC License, Copyright (c) 2026 Lucide Icons and Contributors).
 const ICONS = {
-  notes: "M4 5h16v11H11l-4 4v-4H4z",
+  notes: "M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z",
+  check: "M20 6 9 17l-5-5",
+  test: "M14 2v6a2 2 0 0 0 .245.96l5.51 10.08A2 2 0 0 1 18 22H6a2 2 0 0 1-1.755-2.96l5.51-10.08A2 2 0 0 0 10 8V2M6.453 15h11.094M8.5 2h7",
+  next: "M5 12h14M12 5l7 7-7 7",
+  done: "M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0M16 9l-5.5 5.5L8 12",
+  ticked: "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2zM16 9l-5.5 5.5L8 12",
 };
-const icon = (name) => el("svg", { viewBox: "0 0 24 24", "aria-hidden": "true" }, el("path", { d: ICONS[name] }));
+const icon = (name) => el("svg", { class: "sign", viewBox: "0 0 24 24", "aria-hidden": "true" }, el("path", { d: ICONS[name] }));
+// The dashboard shows this page inside its own, and has the way to the other plans.
+const shown = new URLSearchParams(location.search), inside = parent !== window && shown.get("in") === "dashboard";
+const leave = (to) => parent.postMessage({ poise: to }, location.origin);
 
 async function api(path, body) {
   const response = await fetch(path, {
@@ -409,9 +402,9 @@ function questions(blocks) {
 function steps(items) {
   const after = (item, done) => item.details.filter((detail) => /^done when/i.test(detail) === done && !/^files:\s*none\.?$/i.test(detail))
     .map((detail) => el("p", { class: "more" }, inline(detail.replace(/^(files|done when):\s*/i, ""))));
-  return card("rows", heads("step", "", "Step", "Done when"), items.map((item, n) => line("div", item, item.text, `row step${item.done ? " ticked" : ""}`,
-    el("span", { class: "stop", role: "img", "aria-label": `Step ${n + 1}${item.done ? ", done" : ""}` }, item.done ? "✓" : String(n + 1)),
-    el("div", {}, el("p", { class: "what" }, inline(item.text)), after(item, false)), el("div", {}, after(item, true)), el("span", { class: "road" }))));
+  return card("rows", items.map((item, n) => line("div", item, item.text, `row step${item.done ? " ticked" : ""}`,
+    el("span", { class: "stop", role: "img", "aria-label": `Step ${n + 1}${item.done ? ", done" : ""}` }, item.done ? icon("ticked") : String(n + 1)),
+    el("div", {}, el("p", { class: "what" }, inline(item.text)), after(item, false)), after(item, true).length ? el("div", { class: "check", title: "Done when" }, icon("test"), el("div", {}, after(item, true))) : el("span"))));
 }
 const entry = (item) => line("div", item, item.text, `row item in${item.level}`, el("span", {}, inline(item.text)));
 function table(item) {
@@ -446,32 +439,23 @@ function group(blocks, slug) {
   }
   return out;
 }
-function tiles(view) {
-  const blocks = (slug) => view.sections.find((section) => section.slug === slug)?.blocks.filter((item) => !nothing(item)) ?? [];
-  const files = filesOf(blocks("changes")), plan = blocks("steps").filter((item) => item.kind === "step"), chosen = blocks("decisions").flatMap((item) => item.rows ?? []);
-  const asked = blocks("open-questions").filter((item) => item.kind === "item"), unanswered = asked.filter((item) => !/^assumed:/i.test(item.text)).length;
-  const states = ["new", "changed", "removed"].map((state) => [files.filter((file) => file.state === state).length, state]).filter(([count]) => count);
-  const done = plan.filter((item) => item.done).length, checked = plan.filter((item) => item.details.some((detail) => /^done when/i.test(detail))).length;
-  const tile = (slug, label, count, more, bad) => count > 0 && el("button", { type: "button", class: "tile", onclick: () => goTo(`section:${slug}`) },
-    el("span", {}, label), el("b", {}, String(count)), el("span", { class: bad ? "bad" : "" }, more));
-  return el("div", { class: "tiles" }, tile("changes", "Files", files.length, states.map((state) => state.join(" ")).join(", ")),
-    tile("steps", "Steps", plan.length, done ? `${done} done` : `${checked} with a check`), tile("decisions", "Decisions", chosen.length, "to confirm"),
-    tile("open-questions", unanswered ? "Questions" : "Assumptions", unanswered || asked.length, unanswered ? "need your answer" : "to confirm", unanswered));
-}
+// What is decided on comes first: the change, its steps and its decisions. The rest explains them.
+const FIRST = ["steps", "decisions"], NAMES = { steps: "Implementation steps", decisions: "Decisions to confirm", changes: "File changes" };
+const sorted = (sections) => [...FIRST.flatMap((slug) => sections.filter((section) => section.slug === slug)), ...sections.filter((section) => !FIRST.includes(section.slug))];
 function write(view) {
   const special = { scope, changes: tree, "open-questions": questions };
   const [first, ...others] = view.sections, opening = first ? first.blocks.filter((item) => !nothing(item)) : [];
   const lede = opening.find((item) => item.kind === "text");
-  const day = view.submitted_at && view.shown === plan.revision && new Date(view.submitted_at).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
+  const day = view.submitted_at && view.shown === plan.revision && new Date(view.submitted_at).toLocaleDateString("en-US", { day: "numeric", month: "short", year: "numeric" });
   frames = [];
   at("doc").replaceChildren(
-    el("header", {}, el("div", { class: "eyebrow" }, [view.repo, `Revision ${view.shown}`, day].filter(Boolean).join(" · ")), el("h1", {}, view.title),
-      opening.filter((item) => item === lede).map((item) => { const node = text(item); node.classList.add("lede"); return node; }), tiles(view)),
+    el("header", {}, el("div", { class: "eyebrow" }, [!inside && view.repo, `Revision ${view.shown}`, day].filter(Boolean).join("  ·  ")), el("h1", {}, view.title),
+      opening.filter((item) => item === lede).map((item) => { const node = text(item); node.classList.add("lede"); return node; })),
     answers(view) || "",
     el("section", {}, group(opening.filter((item) => item !== lede)), first && removed(first)),
-    ...others.map((section) => {
+    ...sorted(others).map((section) => {
       const blocks = section.blocks.filter((item) => !nothing(item));
-      return blocks.length || section.removed?.length ? el("section", {}, line("div", section, section.title, "", el("h2", {}, section.title)), (special[section.slug] ?? group)(blocks, section.slug), removed(section)) : "";
+      return blocks.length || section.removed?.length ? el("section", {}, line("div", section, section.title, "", el("h2", {}, NAMES[section.slug] ?? section.title)), (special[section.slug] ?? group)(blocks, section.slug), removed(section)) : "";
     }),
     el("footer", {}, el("code", {}, view.plan)));
 }
@@ -499,13 +483,14 @@ function revisions() {
 }
 function dock() {
   const count = plan.status === "pending" ? total() : plan.feedback.length, off = !open() || ui.busy;
-  const act = (kind, label, decision) => el("button", { type: "button", class: kind, disabled: off, onclick: () => decide(decision) }, label);
-  return [revisions(),
-    el("button", { type: "button", class: "icon", "aria-pressed": String(ui.notes), "aria-label": `Comments, ${count}`, title: "Comments",
-      onclick: () => { ui.notes = !ui.notes; ui.chosen = null; draw(); } }, icon("notes"), count > 0 && String(count)),
-    ui.back ? el("button", { type: "button", class: "second", onclick: () => revision(plan.revision) }, `Back to revision ${plan.revision}`)
-      : plan.status === "pending" ? [act("second", "Request changes", "changes_requested"), act("main", count ? `Approve with ${count} note${count > 1 ? "s" : ""}` : "Approve", "approved")]
-        : el("span", { class: `said ${plan.status}`, role: "status" }, { approved: "Approved", cancelled: "Cancelled", changes_requested: "Being revised" }[plan.status])];
+  const act = (kind, label, decision, sign) => el("button", { type: "button", class: kind, disabled: off, onclick: () => decide(decision) }, sign && icon(sign), label);
+  const comments = el("button", { type: "button", class: "icon", "aria-pressed": String(ui.notes), onclick: () => { ui.notes = !ui.notes; ui.chosen = null; draw(); } }, icon("notes"), count ? `${count} comment${count > 1 ? "s" : ""}` : plan.status === "pending" ? "Add comment" : "No comments");
+  const room = el("span", { class: "room" });
+  if (ui.back) return el("div", {}, comments, revisions(), room, el("button", { type: "button", class: "second", onclick: () => revision(plan.revision) }, `Back to revision ${plan.revision}`));
+  if (plan.status === "pending") return el("div", {}, comments, revisions(), room, act("second", "Request changes", "changes_requested"), act("main", count ? `Approve with ${count} note${count > 1 ? "s" : ""}` : "Approve plan", "approved", "check"));
+  const said = { approved: `Revision ${plan.revision} approved. The agent can start editing.`, cancelled: "Review cancelled. The agent asks you how to continue.", changes_requested: "Changes requested. The agent is working on a new revision." }[plan.status];
+  return el("div", { class: `said ${plan.status}`, role: "status" }, icon(plan.status === "approved" ? "done" : "notes"), el("span", { class: "room" }, said), revisions(), count > 0 && comments,
+    inside && el("button", { type: "button", class: "second", onclick: () => leave("plans") }, "Back to plans"), inside && shown.get("next") === "1" && el("button", { type: "button", class: "main", onclick: () => leave("next") }, icon("next"), "Next review"));
 }
 const before = (target) => plan.sections.flatMap((section) => section.blocks.flatMap((block) => block.rows ?? [block])).find((item) => item.id === target)?.was;
 function popup() {
@@ -528,10 +513,9 @@ function notes() {
       open() && el("button", { type: "button", class: "plain", onclick: () => { ui.comments.splice(index, 1); keep(); draw(); } }, "Remove"))),
     !waiting && !list.length && el("p", { class: "quiet" }, "No comments."),
     waiting && [el("label", { for: "general" }, "Overall"),
-      el("textarea", { id: "general", value: ui.general, disabled: !open(), placeholder: "What should change?", oninput: (event) => { ui.general = event.target.value; keep(); at("dock").replaceChildren(...flat(dock())); } }),
+      el("textarea", { id: "general", value: ui.general, disabled: !open(), placeholder: "What should change?", oninput: (event) => { ui.general = event.target.value; keep(); at("dock").replaceChildren(dock()); } }),
       el("div", { class: "ends" }, el("button", { type: "button", class: "plain cancel", disabled: !open() || ui.busy, onclick: () => decide("cancelled") }, "Cancel review"))]);
 }
-const flat = (nodes) => nodes.flat(4).filter(Boolean);
 
 function place() {
   const pop = at("pop"), anchors = ui.chosen ? same(ui.chosen.target) : [], anchor = anchors[ui.chosen?.nth] ?? anchors[0];
@@ -555,7 +539,7 @@ function draw() {
   at("alert").textContent = warn;
   at("float").replaceChildren(...[ui.chosen && popup(), ui.notes && notes()].filter(Boolean));
   at("dock").hidden = false;
-  at("dock").replaceChildren(...flat(dock()));
+  at("dock").replaceChildren(dock());
   track();
   place();
   const again = focus && at(focus);

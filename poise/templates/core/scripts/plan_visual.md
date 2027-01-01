@@ -31,9 +31,8 @@ a figure becomes its caption: one or two sentences with the point to take away.
 
 ## The look
 
-Every plan looks like the same well-made report: calm, precise, modern. White cards on
-a cool grey page, thin lines, small type, much space, and one blue that always means
-"this is new". The page brings the cards, fonts and headings. A figure only draws
+Every plan looks like the same well-made report: calm, precise, modern. A white page with
+thin lines, small type, much space, and one blue that always means "this is new". The page brings the cards, fonts and headings. A figure only draws
 what goes inside its card, and looks right when nothing in it is decoration.
 
 Your figure starts with this style sheet, in light and dark mode:

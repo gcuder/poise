@@ -159,6 +159,7 @@ test('dashboard: a setting is checked, compared, and saved only if the file is s
   const preview = await look(lines);
   assert.deepEqual(preview.problems, {});
   assert.deepEqual(preview.diff.filter((line) => /^[-+]/.test(line)).map((line) => line.replace(/\s+/g, ' ')), ['- "max_file_lines": 400,', '+ "max_file_lines": 250,']);
+  assert.equal(JSON.parse(preview.text).style.max_file_lines, 250, 'the whole file, as it would be saved');
   assert.equal(preview.upgrade, false);
   assert.equal((await look({ path: 'plan_gate.review', value: false })).upgrade, true);
   assert.equal((await w.config()).style.max_file_lines, 400, 'a preview writes nothing');

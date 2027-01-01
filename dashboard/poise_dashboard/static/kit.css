@@ -1,17 +1,18 @@
 /* The look of every plan. The page and the agent's figures share this sheet. */
 :root {
   --plane: #f6f7f9; --surface: #ffffff; --ink: #16181d; --ink-2: #5d6370; --line: #e3e6eb; --axis: #c3c8d0;
-  --accent: #257de0; --accent-soft: #84b9f3; --wash: #eef4fd; --on-accent: #ffffff;
+  --accent: #257de0; --accent-soft: #84b9f3; --wash: #edf3ff; --on-accent: #ffffff;
+  --button: #235de4; --bar: #3975ec; --link: #2161a9;
   --loss: #ec4647; --loss-wash: #fdf0f0; --orange: #f47230; --green: #00b894; --good-text: #006c10; --bad-text: #b42324;
-  --font-display: "Newsreader", Georgia, "Times New Roman", serif;
-  --font-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-display: "Geist", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-body: "Geist", system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --plane: #0b0b0b; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c; --line: #303030; --axis: #474747;
-    --accent: #338ced; --accent-soft: #1757ac; --wash: #14253b;
+    --accent: #338ced; --accent-soft: #1757ac; --wash: #17294a; --link: #68a8ee;
     --loss: #eb6263; --loss-wash: #331a1b; --orange: #e76624; --green: #00a888; --good-text: #53c556; --bad-text: #f08a8a;
     color-scheme: dark;
   }

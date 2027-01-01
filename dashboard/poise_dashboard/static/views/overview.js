@@ -1,73 +1,87 @@
 // The first page: whose turn it is, whether the code keeps its order, and what moved.
 
-import { copier, counted, date, el, plural, time, when } from "../dom.js";
+import { copier, date, el, icon, picker, plural, time, when } from "../dom.js";
 import { brief, branchOf, concepts, criteria, dated, docFindings, findings, href, lifeOf, listed, nameOf, pageOf, planDoc, progress, standing, waiting } from "../model.js";
-import { layerLine } from "../line.js";
+import { layerBoxes } from "../line.js";
 import { here } from "../api.js";
-import { meter, section, state, steps, track } from "../parts.js";
+import { all, callout, met, section, track } from "../parts.js";
 import { words } from "../reader.js";
 import { pageOf as placeOf } from "./projects.js";
 
+const SIGNS = { Plan: "list-checks", Decision: "git-fork", Spec: "clipboard-check", Document: "file-text" };
+let kind = ""; // what the list is narrowed to
+
 export function overview({ repo, quality, problem, projects }) {
-  const active = repo.plans.filter((plan) => plan.active), yours = active.filter((plan) => standing(plan).yours), elsewhere = waiting(projects, here);
-  const code = findings(quality), check = concepts(repo).filter((doc) => pageOf(doc) !== "plans" && lifeOf(doc).check), proposed = check.filter((doc) => lifeOf(doc).key === "draft"), due = check.filter((doc) => lifeOf(doc).key === "due"), others = docFindings(quality).filter((item) => item.code !== "OKF_STALE");
-  const left = active.filter((plan) => ["stale", "finished"].includes(standing(plan).key));
-
-  const row = (title, text, action) => el("li", {}, el("div", {}, el("p", { class: "strong" }, title), text && el("p", { class: "sub" }, text)), action);
-  const open = (to, label, main) => el("a", { href: to, class: `button${main ? " main" : ""}` }, label);
-  const todo = [
-    repo.config_problem && row("Fix poise.json in your editor", `Until then no project rules are loaded. ${/cannot be read: (.*), so no/.exec(repo.config_problem)?.[1] ?? repo.config_problem}`),
-    ...yours.map((plan) => {
-      const sent = plan.review?.status === "pending" && plan.review.current, to = href(repo, plan.path);
-      return row(planDoc(repo, plan).title, sent ? `Revision ${plan.review.revision}, sent ${when(plan.review.submitted_at)}` : `${standing(plan).label}. Source edits wait for your approval.`, open(sent ? `${to}/review` : to, sent ? "Review plan" : "Open plan", true));
-    }),
-    ...elsewhere.map(({ checkout, plan }) => row(plan.title, `${standing(plan).key === "waiting" ? `Revision ${plan.review.revision}, sent ${when(plan.review.submitted_at)}` : standing(plan).label}. In the worktree ${branchOf(checkout)}.`, open(placeOf(checkout, plan), standing(plan).key === "waiting" ? "Review plan" : "Open plan", true))),
-    ...proposed.slice(0, 3).map((doc) => row(nameOf(doc), `Proposed decision${dated(doc) ? `, ${date(dated(doc))}` : ""}`, open(href(repo, doc.path), "Read decision"))),
-    proposed.length > 3 && row(`${plural(proposed.length - 3, "more proposed decision")}`, "", open("#/decisions", "Show")),
-    code.length > 0 && row(plural(code.length, "finding"), `${plural(quality.boundaries.violations.length, "boundary", "boundaries")} crossed, ${plural(quality.style.violations.length, "style rule")} broken`,
-      el("div", { class: "pair" }, copier("Copy for your agent", () => brief(code), "Copied. Paste it to your agent."), open("#/quality", "Show"))),
-    ...["specs", "decisions", "docs"].map((page) => [page, due.filter((doc) => pageOf(doc) === page)]).filter(([, docs]) => docs.length).map(([page, docs]) => row(`${plural(docs.length, { specs: "spec", decisions: "decision", docs: "document" }[page])} due for a check`, docs.map(nameOf).join(", "), open(docs.length === 1 ? href(repo, docs[0].path) : `#/${page}`, docs.length === 1 ? "Read" : "Show"))),
-    !repo.config_problem && others.length > 0 && row(`${plural(others.length, "problem")} in the docs`, "Links, listings and frontmatter", open("#/quality?at=docs", "Show")),
-    ...left.map((plan) => row(planDoc(repo, plan).title, `${standing(plan).label}. ${standing(plan).key === "finished" ? "Commit it, and it moves to the completed plans." : "Update it if the work is still open."}`, open(href(repo, plan.path), "Open plan"))),
-  ].filter(Boolean);
-
-  const turn = yours.length + elsewhere.length + proposed.length, what = !proposed.length ? "plan" : turn === proposed.length ? "decision" : "thing";
-  const asks = turn ? `${counted(turn, what)} ${turn === 1 ? "waits" : "wait"} for you.` : "";
-  const broken = code.length ? `${counted(code.length, "finding")} for your agent.` : "";
-  const title = repo.config_problem ? "poise.json cannot be read." : !quality && !problem ? asks || "Checking the code…" : asks || broken ? [asks, broken].filter(Boolean).map((line) => el("span", {}, line)) : due.length || others.length ? "The code is in order. The docs need a look." : problem ? "The checks could not run." : "Everything is in order.";
-  return { title: "", node: el("div", { class: "page" },
-    el("header", { class: "head" }, el("div", {}, el("h1", { class: "big" }, title), repo.config.description && el("p", { class: "lede" }, words(repo.config.description, { repo, path: "poise.json" })))),
-    todo.length > 0 && el("ul", { class: "todo" }, todo),
-    !repo.config_problem && layers(quality, problem),
-    el("div", { class: "columns" }, el("div", {}, going(repo, active)), el("div", {}, unmet(repo), changes(repo)))) };
+  const active = repo.plans.filter((plan) => plan.active), open = unmet(repo), context = { repo, path: "poise.json" };
+  return { title: "", node: el("div", { class: "page wide" },
+    el("header", {}, el("h1", {}, "Overview"), repo.config.description && el("p", { class: "lede" }, words(repo.config.description, context))),
+    repo.config_problem && callout("late", "poise.json cannot be read", `Fix it in your editor. Until then no project rules are loaded. ${/cannot be read: (.*), so no/.exec(repo.config_problem)?.[1] ?? repo.config_problem}`),
+    inbox(turns(repo, active, projects, open)),
+    el("div", { class: "columns" }, el("div", {}, !repo.config_problem && checks(quality, problem), activity(repo)), el("div", {}, going(repo, active), specs(repo, open)))) };
 }
 
-function layers(quality, problem) {
-  const card = (...inside) => section("layers", "Layers", quality?.layers.length > 0 && el("a", { href: "#/quality" }, "All checks"), el("div", { class: "card wide" }, inside));
+// ── what needs the reader ───────────────────────────────────────────────────
+
+function turns(repo, active, projects, open) {
+  const check = concepts(repo).filter((doc) => pageOf(doc) !== "plans" && lifeOf(doc).check), sent = (plan) => `Revision ${plan.review.revision} · Submitted ${when(plan.review.submitted_at)}`;
+  const waits = (plan) => standing(plan).key === "waiting";
+  return [
+    ...active.filter((plan) => standing(plan).yours).map((plan) => ({ kind: "Plan", title: planDoc(repo, plan).title, text: waits(plan) ? sent(plan) : standing(plan).label === "Not approved" ? "Source edits need approval" : `${standing(plan).label}. Source edits need approval`, to: `${href(repo, plan.path)}${waits(plan) ? "/review" : ""}`, main: waits(plan) })),
+    ...waiting(projects, here).map(({ checkout, plan }) => ({ kind: "Plan", title: plan.title, text: waits(plan) ? `${sent(plan)} on ${branchOf(checkout)}` : `Awaiting approval on ${branchOf(checkout)}`, to: placeOf(checkout, plan), main: waits(plan) })),
+    ...check.filter((doc) => lifeOf(doc).key === "draft").map((doc) => ({ kind: "Decision", title: nameOf(doc), text: `Proposed${dated(doc) ? ` ${date(dated(doc))}` : ""}`, to: href(repo, doc.path), verb: "Read" })),
+    // A spec that is listed below as unmet says there that its review is due.
+    ...check.filter((doc) => lifeOf(doc).key === "due" && !open.some((item) => item.doc === doc)).map((doc) => ({ kind: { specs: "Spec", decisions: "Decision" }[pageOf(doc)] ?? "Document", title: nameOf(doc), text: "Due for review", to: href(repo, doc.path), verb: "Read" })),
+    ...active.filter((plan) => ["stale", "finished"].includes(standing(plan).key)).map((plan) => ({ kind: "Plan", title: planDoc(repo, plan).title, text: standing(plan).key === "finished" ? "All steps done. Commit it, and it moves to the completed plans" : `${standing(plan).label}. Update it if the work is still open`, to: href(repo, plan.path) })),
+  ];
+}
+function inbox(items) {
+  if (!items.length) return section("inbox", "Needs review", null, el("p", { class: "lede" }, "Nothing waits for you."));
+  const kinds = [...new Set(items.map((item) => item.kind))], list = el("ul", { class: "inbox" }), count = el("span", { class: "many" });
+  if (!kinds.includes(kind)) kind = "";
+  const draw = () => {
+    const shown = items.filter((item) => !kind || item.kind === kind);
+    count.textContent = String(shown.length);
+    list.replaceChildren(...shown.map((item) => el("li", {}, el("a", { href: item.to, class: item.main ? "first" : "" }, icon(SIGNS[item.kind]), el("div", { class: "about" }, el("p", { class: "name" }, item.title), el("p", { class: "sub" }, item.text)),
+      el("span", { class: "kind" }, item.kind), item.main ? el("span", { class: "button main" }, "Review plan") : el("span", { class: "verb" }, item.verb ?? "Open"), icon("chevron-right")))));
+  };
+  draw();
+  return el("section", { id: "inbox", class: "block" }, el("div", { class: "title" }, el("h2", { class: "large" }, "Needs review ", count),
+    kinds.length > 1 && picker("kind", "Type", [["", "All types"], ...kinds.map((name) => [name, `${name}s`])], kind, (next) => { kind = next; draw(); }, "list-filter")), list);
+}
+
+// ── the code ────────────────────────────────────────────────────────────────
+
+function checks(quality, problem) {
+  const card = (...inside) => section("checks", "Code quality", all("#/quality", "All checks"), el("div", { class: "card" }, inside));
   if (problem) return card(el("p", {}, "The checks could not run. ", problem));
-  if (!quality) return card(el("div", { class: "layers waiting" }));
-  if (!quality.layers.length) return card(el("p", {}, "No layers are set yet, so imports are not checked. ", el("a", { href: "#/settings" }, "Add them in Settings"), "."));
-  return card(layerLine(quality));
+  if (!quality) return card(el("p", { class: "lede" }, "Checking the code…"));
+  const code = findings(quality), imports = quality.boundaries.violations.length, style = quality.style.violations.length, docs = docFindings(quality).filter((item) => item.code !== "OKF_STALE").length, cross = quality.cross_cutting.map((item) => item.name);
+  const line = (sign, text, to) => el("a", { class: "line", href: to }, icon(sign), el("span", {}, text), icon("chevron-right"));
+  return card(el("div", { class: "title" }, el("h3", {}, code.length ? plural(code.length, "finding") : "No findings"), code.length > 0 && copier("Copy for agent", () => brief(code))),
+    quality.layers.length ? el("div", { class: "order" }, el("p", { class: imports ? "fault" : "fine" }, icon(imports ? "triangle-alert" : "circle-check"), imports ? plural(imports, "invalid import") : "Every import is allowed"), layerBoxes(quality),
+      el("p", { class: "sub" }, `Layers may only import from the left${cross.length ? ` or from ${cross.join(", ")}` : ""}.`)) : el("p", { class: "sub" }, "No layers are set yet, so imports are not checked. ", el("a", { href: "#/settings/layers" }, "Add them in Settings"), "."),
+    line("code-xml", style ? plural(style, "style violation") : "No style violations", "#/quality?at=style"), docs > 0 && line("file-text", `${plural(docs, "problem")} in the docs`, "#/quality?at=docs"));
 }
+function activity(repo) {
+  return repo.commits.length > 0 && section("activity", "Recent activity", null, el("ul", { class: "feed" }, repo.commits.slice(0, 3).map((commit) => {
+    const doc = commit.files.map((path) => repo.documents.find((item) => item.path === path)).find((item) => item && ["concept", "entry"].includes(item.kind));
+    return el("li", {}, icon("git-commit-horizontal"), doc ? el("a", { href: href(repo, doc.path), title: nameOf(doc) }, commit.subject) : el("span", {}, commit.subject), time(commit.at));
+  })));
+}
+
+// ── the work ────────────────────────────────────────────────────────────────
+
+const item = (to, title, meter, below) => el("li", {}, el("a", { class: "going", href: to }, el("span", { class: "name" }, title, icon("chevron-right")), meter, below));
 
 function going(repo, active) {
-  const list = active.filter((plan) => !["stale", "finished", "copy"].includes(standing(plan).key));
-  return section("plans", "Plans in progress", el("a", { href: "#/plans" }, "All plans"), list.length ? el("ul", { class: "rows" }, list.map((plan) => el("li", {}, el("a", { class: "plan", href: href(repo, plan.path) },
-    el("div", { class: "line" }, el("b", {}, planDoc(repo, plan).title), state(plan)), track(plan),
-    el("p", { class: "sub" }, steps(plan), progress(plan).next && [". Next: ", words(progress(plan).next, { repo, path: plan.path })]))))) : el("p", { class: "sub" }, `No plan is open. A task needs one when it edits more than ${plural(repo.config.plan_gate?.threshold ?? 2, "source file")}.`));
+  const list = active.filter((plan) => ["live", "revising"].includes(standing(plan).key));
+  return section("plans", "Plans in progress", all("#/plans", "All plans"), list.length ? el("ul", {}, list.map((plan) => item(href(repo, plan.path), planDoc(repo, plan).title, track(plan),
+    progress(plan).next && el("span", { class: "sub" }, "Next: ", words(progress(plan).next, { repo, path: plan.path })))))
+    : el("p", { class: "lede" }, `No plan is being worked on. A task needs one when it edits more than ${plural(repo.config.plan_gate?.threshold ?? 2, "source file")}.`));
 }
-
 /** Specs with criteria nobody has ticked off yet. */
-function unmet(repo) {
-  const list = listed(repo, "specs").filter((doc) => doc.standing === "stable").map((doc) => ({ doc, met: criteria(doc) })).filter(({ met }) => met && met.done < met.total);
-  return list.length > 0 && section("specs", "Specs not met yet", el("a", { href: "#/specs" }, "All specs"), el("ul", { class: "rows" }, list.slice(0, 6).map(({ doc, met }) => el("li", {}, el("a", { class: "plan", href: href(repo, doc.path) },
-    el("b", {}, nameOf(doc)), el("span", { class: "meter" }, meter(met.done, met.total, "criterion", "criteria"), el("small", {}, `${met.done} of ${met.total}`)))))), list.length > 6 && el("p", { class: "sub" }, `and ${list.length - 6} more`));
-}
-
-function changes(repo) {
-  return repo.commits.length > 0 && section("changes", "Lately", null, el("ul", { class: "feed" }, repo.commits.slice(0, 6).map((commit) => {
-    const docs = commit.files.map((path) => repo.documents.find((doc) => doc.path === path)).filter((doc) => doc && ["concept", "entry"].includes(doc.kind));
-    return el("li", {}, el("p", {}, commit.subject), el("p", { class: "sub" }, time(commit.at),
-      docs.slice(0, 2).map((doc) => [", ", el("a", { href: href(repo, doc.path) }, nameOf(doc))]), docs.length > 2 && ` and ${docs.length - 2} more`));
-  })));
+const unmet = (repo) => listed(repo, "specs").filter((doc) => doc.standing === "stable").map((doc) => ({ doc, met: criteria(doc) })).filter((item) => item.met && item.met.done < item.met.total);
+function specs(repo, list) {
+  return list.length > 0 && section("specs", "Unmet specs", all("#/specs", "All specs"), el("ul", {}, list.slice(0, 6).map(({ doc, met: { done, total } }) => item(href(repo, doc.path), nameOf(doc), met(done, total),
+    lifeOf(doc).key === "due" && el("span", { class: "sub late" }, "Due for review")))), list.length > 6 && el("p", { class: "sub" }, `and ${list.length - 6} more`));
 }
