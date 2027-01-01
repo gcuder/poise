@@ -186,7 +186,7 @@ One or two files never need a plan, and the count starts again with each request
 
 <br>
 
-Yes. Set `"review": true` under `plan_gate` in `poise.json` and say `upgrade harness`. The agent's plan then opens in your browser, with diagrams of what it adds, changes and removes. Comment on any box, connection, step or decision, ask for changes, compare revisions, and approve. Until you approve, the plan gate stays shut. If the plan changes later, it needs your approval again; ticking off steps does not count as a change.
+Yes. Set `"review": true` under `plan_gate` in `poise.json` and say `upgrade harness`. The agent's plan then opens in your browser as one illustrated document. What can be shown is drawn for that change: the new screen, the path of the data, the options side by side. Text fills in only what a picture cannot say. Click any part of a figure or any line to comment, ask for changes, flip back to an earlier revision, and approve. Until you approve, the plan gate stays shut. If the plan changes later, it needs your approval again; ticking off steps does not count as a change.
 
 The page runs on your machine only, while the agent is running. Over SSH, run `make review` and follow the link.
 

@@ -16,12 +16,9 @@ const MARKERS = ['POISE_AGENT', 'CLAUDECODE', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NE
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const missing = (path) => assert.rejects(access(path), path);
 
-const diagram = (over = {}) => ({
-  id: 'arch', title: 'Search path', kind: 'architecture',
-  nodes: [{ id: 'api', label: 'Orders API', files: ['app/api/orders.py'], change: 'changed' }, { id: 'search', label: 'Search service', change: 'added' }, { id: 'db', label: 'Orders table' }],
-  edges: [{ from: 'api', to: 'search', label: 'query', change: 'added' }, { from: 'search', to: 'db' }], ...over,
-});
-const planText = ({ title = 'Add search', approach = 'Use the database.', diagrams = [diagram()], steps = '- [ ] one\n  - files: `a`\n- [ ] two\n', log = '' } = {}) => `---
+const figure = (extra = '', api = 'Orders API') => `<style>.flow { display: grid; } @media (prefers-reduced-motion: reduce) { * { animation: none } }</style>
+<div class="flow"><div data-part="${api}">api</div><svg viewBox="0 0 9 9"><g data-part="Query"><path d="M0 0h9"/></g></svg><div data-part="Search service">search</div></div>${extra}`;
+const planText = ({ title = 'Add search', approach = 'Use the database.', visual = figure(), look = '--accent: #0b6e4f;', steps = '- [ ] one\n  - files: `a`\n- [ ] two\n', log = '' } = {}) => `---
 type: Exec Plan
 title: ${title}
 tags: [search]
@@ -29,19 +26,25 @@ tags: [search]
 
 # ${title}
 
+\`\`\`poise-theme
+${look}
+\`\`\`
+
 ## Summary
 
 Find orders by any word.
 
-## Diagrams
-
-\`\`\`poise-visual
-${JSON.stringify({ diagrams })}
+\`\`\`poise-figure
+<p data-part="Before">number</p><p data-part="After">word</p>
 \`\`\`
 
 ## Approach
 
 ${approach}
+
+\`\`\`poise-figure
+${visual}
+\`\`\`
 
 ## Decisions
 
@@ -171,24 +174,30 @@ test('a plan is revised until the user approves it, and only then does the gate 
   assert.deepEqual(shown.sections.find((s) => s.slug === 'steps').blocks.map((b) => [b.id, b.text, b.details]), [['step:1', 'one', ['files: `a`']], ['step:2', 'two', []]]);
   assert.deepEqual((await page.decide('changes_requested')).json(), { error: 'Say what should change: add a comment or general feedback.' });
   await page.decide('changes_requested', [
-    { target: 'node:arch/search', comment: 'Reuse the access rules.' }, { target: 'edge:arch/api->search', comment: 'Async?' },
+    { target: 'part:search-service', comment: 'Reuse the access rules.' }, { target: 'part:query', comment: 'Async?' },
     { target: 'step:2', comment: 'Split this.' }, { target: 'decision:1', comment: 'Agreed.' }], 'Smaller, please.');
   const asked = await first;
   assert.equal(asked.status, 'changes_requested');
   assert.deepEqual(asked.feedback.map((f) => [f.target, f.quote, f.comment]), [
-    ['node:arch/search', 'Search service (in "Search path")', 'Reuse the access rules.'],
-    ['edge:arch/api->search', 'Orders API → Search service: query (in "Search path")', 'Async?'],
+    ['part:search-service', 'Search service', 'Reuse the access rules.'],
+    ['part:query', 'Query', 'Async?'],
     ['step:2', 'two', 'Split this.'],
     ['decision:1', 'Where | Postgres | No new service | Elasticsearch', 'Agreed.'],
     ['general', '', 'Smaller, please.']]);
   assert.equal(w.big().status, 2);
 
-  await w.put('docs/exec-plans/active/add-search.md', planText({ approach: 'Use the database, with the list rules.', diagrams: [diagram({ nodes: diagram().nodes.map((n) => (n.id === 'db' ? { ...n, label: 'Orders' } : n)) })] }));
+  await w.put('docs/exec-plans/active/add-search.md', planText({ approach: 'Use the database, with the list rules.', visual: figure('', 'Orders endpoint') }));
   const second = a.review({ path: 'add-search' });
   while ((await page.view()).revision !== 2) await sleep(50);
-  const compared = (await page.call('/api/compare?from=1&to=2')).json();
-  assert.deepEqual(compared.lines.filter((l) => l.kind !== 'same' && l.kind !== 'gap').map((l) => [l.kind, l.text]), [['removed', 'Use the database.'], ['added', 'Use the database, with the list rules.']]);
-  assert.deepEqual(compared.parts.map((p) => [p.kind, p.target]), [['changed', 'node:arch/db']]);
+  // One document: figures stand in their sections, and what changed is marked.
+  const now = await page.view();
+  const blocks = (view, name) => view.sections.find((s) => s.slug === name).blocks;
+  assert.deepEqual(blocks(now, 'approach').map((b) => [b.kind, b.changed]), [['text', true], ['figure', true]]);
+  assert.deepEqual(blocks(now, 'summary').map((b) => [b.kind, b.changed]), [['text', false], ['figure', false]]);
+  assert.equal(blocks(now, 'approach')[1].html, figure('', 'Orders endpoint'));
+  assert.deepEqual(now.theme, { accent: '#0b6e4f' });
+  const earlier = (await page.call('/api/review?revision=1')).json();
+  assert.deepEqual([earlier.shown, earlier.revision, blocks(earlier, 'approach')[1].html], [1, 2, figure()]);
   await page.decide('approved');
   const approved = await second;
   assert.deepEqual([approved.status, approved.revision, approved.feedback], ['approved', 2, []]);
@@ -220,15 +229,16 @@ test('progress keeps an approval; a change to the design needs a new one', async
   assert.equal(approved.endsWith('|\n'), true);
   await writeFile(w.plan(), approved + '| 2027-01-01 | Batch it | Faster |\n');
   assert.equal(w.big().status, 0);
-  for (const [from, to] of [['- [ ] two', '- [ ] two, differently'], ['Use the database.', 'Use a file.'], ['"label":"Search service"', '"label":"Search"'], ['| Postgres |', '| SQLite |']]) {
+  for (const [from, to] of [['- [ ] two', '- [ ] two, differently'], ['Use the database.', 'Use a file.'], ['<path d="M0 0h9"/>', '<path d="M0 0h5"/>'], ['| Postgres |', '| SQLite |']]) {
     assert.equal(await change(from, to), 2, to);
   }
   assert.match(w.big().stderr, /NOT approved, the plan changed after approval/);
   assert.match(w.python('session_brief.py').stdout, /0\/2 done Review: NOT approved, the plan changed after approval/);
-  // A diagram counts even inside the Decision log: the page shows it with the others.
-  await writeFile(w.plan(), `${approved}\n\`\`\`poise-visual\n${JSON.stringify({ diagrams: [diagram({ id: 'late' })] })}\n\`\`\`\n`);
+  // A figure counts even inside the Decision log: the reviewer sees it with the others.
+  await writeFile(w.plan(), `${approved}\n\`\`\`poise-figure\n${figure()}\n\`\`\`\n`);
   assert.equal(w.big().status, 2);
   // Approval of the same content again is a new review, not the old decision.
+  await writeFile(w.plan(), approved.replace('Use the database.', 'Use a file.'));
   await approve();
   assert.equal(w.big().status, 0);
 });
@@ -344,7 +354,10 @@ test('the page belongs to its link: other hosts, origins and tokens are refused,
   const html = await page.call('/', { headers: { 'X-Poise-Token': '' } });
   assert.equal(html.status, 200);
   assert.match(html.headers['content-security-policy'], /^default-src 'none'; script-src 'nonce-[\w-]+'; .*frame-ancestors 'none'$/);
+  assert.match(html.headers['content-security-policy'], /connect-src 'self'; img-src data:; font-src data:;/);
   assert.doesNotMatch(html.text, /__NONCE__|Orders API/);
+  // A figure gets a frame that may not run scripts.
+  assert.match(html.text, /sandbox: "allow-same-origin"/);
   // The page builds text nodes only.
   assert.doesNotMatch(html.text, /innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\b/);
 
@@ -361,67 +374,60 @@ test('the page belongs to its link: other hosts, origins and tokens are refused,
   assert.equal((await result).status, 'approved');
 });
 
-test('diagrams are data: broken ones are refused with the fix, hostile text stays text', async (t) => {
+test('figures are static pages: what cannot be shown is refused with the fix, before a person sees it', async (t) => {
   const w = await workspace(t);
   const a = agent(w);
-  const nodes = diagram().nodes;
-  for (const [change, expected] of [
-    [{ nodes: [] }, /nodes must be a list of 1 to 40 entries/],
-    [{ nodes: Array.from({ length: 41 }, (_, n) => ({ id: `n${n}`, label: 'x' })), edges: [] }, /1 to 40/],
-    [{ edges: [{ from: 'api', to: 'nowhere' }] }, /edges\[0\] points at `nowhere`, which is not a node/],
-    [{ edges: [{ from: 'api', to: 'api' }] }, /links `api` to itself/],
-    [{ nodes: [...nodes, nodes[0]] }, /`api` is used twice/],
-    [{ kind: 'sequence' }, /kind must be one of architecture, data_flow, dependencies/],
-    [{ html: '<b>' }, /unknown key\(s\) html/],
-    [{ nodes: [{ id: 'a', label: 'x', change: 'new' }], edges: [] }, /change must be one of/],
+  for (const [extra, expected] of [
+    ['<script>alert(1)</script>', /<script> is not allowed/],
+    ['<iframe src="https://evil.example"></iframe>', /<iframe> is not allowed/],
+    ['<img src=x onerror=alert(1)>', /onerror= on <img>: scripts do not run/],
+    ['<a href="javascript:alert(1)">x</a>', /href='javascript:alert\(1\)': nothing is loaded from outside/],
+    ['<img src="https://cdn.example/a.png">', /nothing is loaded from outside/],
+    ['<style>@import "https://fonts.example/a.css";</style>', /CSS loads something from outside/],
+    ['<p style="background: url(https://evil.example/a)">x</p>', /CSS loads something from outside/],
+    ['<style>.hero { min-height: 100vh }</style>', /uses vh/],
+    ['<meta http-equiv="refresh" content="0;url=https://evil.example">', /<meta> is not allowed/],
+    [`<p>${'word '.repeat(91)}</p>`, /figure 2: it has 93 words, and the limit is 90: show it instead/],
   ]) {
-    await w.put('docs/exec-plans/active/add-search.md', planText({ diagrams: [diagram(change)] }));
+    await w.put('docs/exec-plans/active/add-search.md', planText({ visual: figure(extra) }));
     const result = await a.review({ path: 'add-search' });
-    assert.equal(result.status, 'invalid');
+    assert.equal(result.status, 'invalid', extra);
     assert.match(result.next, expected);
   }
-  await w.put('docs/exec-plans/active/add-search.md', planText().replace('{"diagrams"', '{diagrams'));
-  assert.match((await a.review({ path: 'add-search' })).next, /not valid JSON/);
-  await w.put('docs/exec-plans/active/add-search.md', '# Add search\n\n## Summary\n\nx\n\n- [ ] one\n');
+  await w.put('docs/exec-plans/active/add-search.md', planText({ visual: '<p data-part="One">x</p>' }));
+  assert.match((await a.review({ path: 'add-search' })).next, /figure 2: 1 of its elements carry data-part/);
+  await w.put('docs/exec-plans/active/add-search.md', planText().replace('```poise-figure', '```html'));
+  assert.match((await a.review({ path: 'add-search' })).next, /Summary has no ```poise-figure block: draw it.*scripts\/plan_visual\.md/);
+  await w.put('docs/exec-plans/active/add-search.md', planText({ approach: 'word '.repeat(170) }));
+  assert.match((await a.review({ path: 'add-search' })).next, /hold 175 words of text, and the limit is 160: draw what can be drawn/);
+  for (const [look, expected] of [['--paper: url(https://evil.example)', /must be a plain colour/], ['--accent: red} body{display:none', /must be a plain colour/], ['--shadow: red;', /--shadow is not part of poise-theme/]]) {
+    await w.put('docs/exec-plans/active/add-search.md', planText({ look }));
+    assert.match((await a.review({ path: 'add-search' })).next, expected);
+  }
+  await w.put('docs/exec-plans/active/add-search.md', '# Add search\n\n## Summary\n\nx\n\n- [ ] one\n\n' + planText().match(/```poise-figure[\s\S]*?\n```\n/)[0].repeat(2));
   assert.match((await a.review({ path: 'add-search' })).next, /missing: Approach, Decisions, Steps, Verification/);
   for (const path of ['../../../poise.json', '/etc/passwd', 'docs/exec-plans/template.md', 'nothing']) {
     assert.match((await a.review({ path })).next, /no plan at /, path);
   }
   assert.deepEqual(await w.links(), []); // nothing was opened for a person
 
-  const hostile = '<img src=x onerror=alert(1)>';
-  await w.put('docs/exec-plans/active/add-search.md', planText({ approach: hostile, diagrams: [diagram({ title: hostile })] }));
+  // What a designed page needs is allowed, and the plan's text stays text.
+  const fine = '<style>.a { background: url(data:image/png;base64,AA); width: 50vw }</style><svg><use href="#a"/><animateMotion dur="2s"/></svg><input type="radio" id="b"><label for="b">After</label><details><summary>More</summary></details>';
+  await w.put('docs/exec-plans/active/add-search.md', planText({ approach: '<img src=x onerror=alert(1)>', visual: figure(fine),
+    steps: '- [ ] one\n\n## Changes\n\n- `poise.json`, `app/new.py`: turn it on\n- `scripts/_review.py` — removed\n- Nothing else\n' }));
   const result = a.review({ path: 'add-search' });
   const page = reviewer(await w.nextLink(0));
   const shown = await page.view();
-  assert.equal(shown.diagrams[0].title, hostile);
-  assert.equal(shown.sections.find((s) => s.slug === 'approach').blocks[0].text, hostile);
+  const [text, drawn] = shown.sections.find((s) => s.slug === 'approach').blocks;
+  assert.deepEqual([text.text, drawn.html], ['<img src=x onerror=alert(1)>', figure(fine)]);
+  // Changes are shown as files: there already, new, or going away.
+  assert.deepEqual(shown.sections.find((s) => s.slug === 'changes').blocks.map((b) => [b.files, b.note]), [
+    [[{ path: 'poise.json', state: 'changed' }, { path: 'app/new.py', state: 'new' }], 'turn it on'],
+    [[{ path: 'scripts/_review.py', state: 'removed' }], 'removed'],
+    [[], 'Nothing else'],
+  ]);
   await page.decide('cancelled');
   await result;
-});
-
-test('the layout is the same every time, keeps boxes apart and copes with cycles and wide graphs', async (t) => {
-  const w = await workspace(t);
-  const layout = (d) => {
-    const result = spawnSync('python3', ['-c', 'import json, sys; sys.path.insert(0, "scripts"); import _review; print(json.dumps(_review.visuals(sys.stdin.read())))'],
-      { cwd: w.root, encoding: 'utf8', input: planText({ diagrams: [d] }) });
-    assert.equal(result.status, 0, result.stderr);
-    return JSON.parse(result.stdout)[0];
-  };
-  const many = Array.from({ length: 40 }, (_, n) => ({ id: `n${n}`, label: `Node ${n}` }));
-  const wide = diagram({ nodes: many, edges: Array.from({ length: 80 }, (_, n) => ({ from: `n${(n * 7) % 40}`, to: `n${(n * 11 + 1) % 40}` })).filter((e) => e.from !== e.to) });
-  const cycle = diagram({ nodes: many.slice(0, 3), edges: [{ from: 'n0', to: 'n1' }, { from: 'n1', to: 'n2' }, { from: 'n2', to: 'n0' }, { from: 'n1', to: 'n0' }] });
-  for (const d of [wide, cycle, diagram(), diagram({ edges: [] })]) {
-    const one = layout(d);
-    assert.deepEqual(layout(d), one);
-    for (const a of one.nodes) {
-      assert.ok(a.x >= 0 && a.y >= 0 && a.x + a.w <= one.width && a.y + a.h <= one.height + 1, `${a.id} is inside the sheet`);
-      for (const b of one.nodes) {
-        if (a.id < b.id) assert.ok(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, `${a.id} and ${b.id} overlap`);
-      }
-    }
-    assert.ok(one.edges.every((edge) => edge.points.length >= 2));
-  }
 });
 
 test('Claude Code plan mode: ExitPlanMode is answered from the browser, and the saved plan keeps its approval', async (t) => {
@@ -544,7 +550,7 @@ test('off by default: nothing of it is generated; on and off again leaves the re
   await generate(root, { agents: ['claude-code', 'codex', 'opencode', 'pi'] });
   const read = (path) => readFile(join(root, path), 'utf8');
   const settings = ['.mcp.json', '.claude/settings.json', '.codex/config.toml', '.opencode/opencode.json', 'poise.mk', 'scripts/.poise-manifest.json', 'poise.json'];
-  const own = ['scripts/_review.py', 'scripts/plan_review.py', 'scripts/plan_review.html', '.claude/hooks/plan_review.sh'];
+  const own = ['scripts/plan_visual.md', 'scripts/_review.py', 'scripts/plan_review.py', 'scripts/plan_review.html', '.claude/hooks/plan_review.sh'];
   const snapshot = async () => Object.fromEntries(await Promise.all(settings.map(async (path) => [path, await read(path)])));
   const off = await snapshot();
   for (const path of own) await missing(join(root, path));
@@ -571,7 +577,7 @@ test('off by default: nothing of it is generated; on and off again leaves the re
   assert.deepEqual(await snapshot(), on);
 
   await configure(root, (c) => { c.plan_gate.review = false; });
-  assert.match(poiseCli(root, 'upgrade').stdout, /removed \(4\):/);
+  assert.match(poiseCli(root, 'upgrade').stdout, /removed \(5\):/);
   for (const path of own) await missing(join(root, path));
   const after = await snapshot();
   assert.deepEqual(JSON.parse(after['.mcp.json']), mine);
