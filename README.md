@@ -23,14 +23,13 @@ AI coding agents write code fast, but they arrive in your project knowing none o
 
 ## Quickstart
 
-You need Python 3.10+ and one of the four agents.
+You need Python 3.10+, Node.js and one of the four agents.
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/gcuder/poise/2.3.0/install.sh
-sh install.sh
+npx poise-harness@latest
 ```
 
-The first line downloads the installer of one release, so you can read it before you run it. It installs poise for your agents, and the `poise` command for you. Then open **your project** in your agent and say:
+This installs the newest poise for your agents, and the `poise` command for you. Then open **your project** in your agent and say:
 
 ```
 generate harness for this repo
@@ -50,11 +49,12 @@ generate harness for this repo
 |---|---|
 | Claude Code plugin | `claude plugin marketplace add gcuder/poise`, then `claude plugin install poise@poise` |
 | [skills.sh](https://skills.sh/gcuder/poise) | `npx skills add gcuder/poise` |
+| Without Node.js | `curl -fsSLO https://raw.githubusercontent.com/gcuder/poise/2.3.0/install.sh`, then `sh install.sh`. This installs release 2.3.0 |
 | From a clone | `make install`, later `make sync` after a `git pull` |
-| Update | Run the two install lines of the newest release, from this page. Then run `poise upgrade` in your projects |
-| Remove | `sh install.sh --uninstall`, with the `install.sh` you downloaded, or `make uninstall` from a clone |
+| Update | Run the install line again: it always gets the newest release. Then run `poise upgrade` in your projects |
+| Remove | `npx poise-harness@latest --uninstall`, or `make uninstall` from a clone |
 
-The installer copies one folder, `poise/`, into `~/.claude/skills/` (Claude Code and OpenCode), `~/.codex/skills/` and `~/.pi/agent/skills/`, and the `poise` command into `~/.local/bin/`. If that folder is not on your `PATH`, it adds one line to your shell's profile. The plugin and skills.sh install the skill only: run the two install lines to get the command too. Restart Codex afterwards; in Pi run `/reload`.
+The installer copies one folder, `poise/`, into `~/.claude/skills/` (Claude Code and OpenCode), `~/.codex/skills/` and `~/.pi/agent/skills/`, and the `poise` command into `~/.local/bin/`. If that folder is not on your `PATH`, it adds one line to your shell's profile. The plugin and skills.sh install the skill only: run the install line to get the command too. Restart Codex afterwards; in Pi run `/reload`.
 
 </details>
 

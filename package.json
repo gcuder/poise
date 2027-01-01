@@ -1,9 +1,40 @@
 {
-  "name": "poise-adapter-tests",
-  "private": true,
+  "name": "poise-harness",
+  "version": "2.3.0",
+  "description": "poise sets your repository up so a coding agent can't miss its rules: rules handed to the agent, checks with fix instructions, and a plan gate, for Claude Code, Codex, OpenCode and Pi.",
+  "keywords": [
+    "claude-code",
+    "codex",
+    "opencode",
+    "pi",
+    "coding-agent",
+    "agent-harness",
+    "agents-md",
+    "skill"
+  ],
+  "homepage": "https://github.com/gcuder/poise#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/gcuder/poise.git"
+  },
+  "bugs": {
+    "url": "https://github.com/gcuder/poise/issues"
+  },
+  "license": "Apache-2.0",
+  "author": "gcuder",
   "type": "module",
+  "bin": {
+    "poise-harness": "bin/poise-harness.mjs"
+  },
+  "files": [
+    "bin/",
+    "install.sh",
+    "poise/",
+    "dashboard/poise_dashboard/",
+    "!**/__pycache__/**"
+  ],
   "engines": {
-    "node": ">=22.19.0"
+    "node": ">=18"
   },
   "scripts": {
     "test": "node --test tests/*.test.mjs && node tests/typecheck.mjs"

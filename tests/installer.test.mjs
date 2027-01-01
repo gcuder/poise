@@ -119,20 +119,59 @@ test('install.sh installs the poise command, finds a Python, and sets up the PAT
   assert.match(await readFile(bin, 'utf8'), /somebody else/);
 });
 
-test('the install lines download the installer of the release they name, and nothing is piped into a shell', async () => {
+test('the install line is npx, every place has one version, and nothing is piped into a shell', async () => {
   const version = /^version: "(.+)"$/m.exec(await readFile(join(repo, 'poise/SKILL.md'), 'utf8'))[1];
+  const pack = JSON.parse(await readFile(join(repo, 'package.json'), 'utf8'));
+  assert.deepEqual([pack.name, pack.version, pack.private, pack.bin], ['poise-harness', version, undefined, { 'poise-harness': 'bin/poise-harness.mjs' }]);
+  assert.equal(pack.repository.url, 'git+https://github.com/gcuder/poise.git', 'npm checks this against the repository that publishes');
+  // Without Node.js: the installer of one release, which installs that release.
   const installer = await readFile(join(repo, 'install.sh'), 'utf8');
   assert.match(installer, new RegExp(`^RELEASE="${version.replaceAll('.', '\\.')}"$`, 'm'), 'install.sh installs its own release');
   assert.match(installer, /^REF="\$\{POISE_REF:-\$RELEASE\}"$/m, 'and no moving branch, unless one is named');
-  const lines = `curl -fsSLO https://raw.githubusercontent.com/gcuder/poise/${version}/install.sh\nsh install.sh\n`;
-  const pages = ['README.md', 'dashboard/README.md', 'install.sh', 'Makefile', 'CONTRIBUTING.md', 'dashboard/poise_dashboard/commands.py'];
-  for (const page of pages) {
+  const readme = await readFile(join(repo, 'README.md'), 'utf8');
+  assert.ok(readme.includes(`\`curl -fsSLO https://raw.githubusercontent.com/gcuder/poise/${version}/install.sh\`, then \`sh install.sh\`. This installs release ${version} |`));
+  for (const page of ['README.md', 'dashboard/README.md', 'install.sh', 'Makefile', 'CONTRIBUTING.md', 'dashboard/poise_dashboard/commands.py']) {
     const text = await readFile(join(repo, page), 'utf8');
-    if (page.endsWith('README.md')) assert.ok(text.includes(lines), `${page} shows the install lines of ${version}`);
+    assert.ok(text.includes('npx poise-harness@latest'), `${page} names the install line`);
     assert.doesNotMatch(text, /poise\/(main|HEAD)\/install\.sh/, `${page} names a release, not a branch`);
     assert.doesNotMatch(text, /install\.sh[^\n]*\|\s*(sh|bash)\b/, `${page} runs a downloaded file, not a pipe`);
   }
-  // What the command prints is the same two lines, for its own version.
-  const shown = spawnSync('python3', ['-c', 'from poise_dashboard.commands import INSTALL; print(INSTALL)'], { encoding: 'utf8', env: { ...process.env, PYTHONPATH: join(repo, 'dashboard'), PYTHONDONTWRITEBYTECODE: '1' } });
-  assert.equal(shown.stdout.replace(/\n {2}/g, '\n'), lines, shown.stderr);
+});
+
+test('the npm package installs poise from its own files, and removes it', async (t) => {
+  const home = await mkdtemp(join(tmpdir(), 'poise npm '));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const version = /^version: "(.+)"$/m.exec(await readFile(join(repo, 'poise/SKILL.md'), 'utf8'))[1];
+  // What `npm publish` would send, unpacked the way npx unpacks it.
+  const packed = spawnSync('npm', ['pack', '--json', '--ignore-scripts', '--pack-destination', home], { cwd: repo, encoding: 'utf8' });
+  assert.equal(packed.status, 0, packed.stderr);
+  const [{ filename, files }] = JSON.parse(packed.stdout);
+  const paths = files.map((file) => file.path);
+  for (const path of ['bin/poise-harness.mjs', 'install.sh', 'poise/SKILL.md', 'poise/scripts/poise.py', 'dashboard/poise_dashboard/__main__.py', 'LICENSE']) assert.ok(paths.includes(path), path);
+  assert.deepEqual(paths.filter((path) => /^(tests|assets|node_modules|\.github|dashboard\/screenshots)\/|__pycache__|\.test\./.test(path)), [], 'only what an install needs');
+  assert.equal(spawnSync('tar', ['-xzf', join(home, filename), '-C', home]).status, 0);
+  const env = { ...process.env, HOME: home, ZDOTDIR: '', CODEX_HOME: '', PI_CODING_AGENT_DIR: '', POISE_SRC: '', POISE_REF: 'no-such-ref', POISE_NO_PROFILE: '1', PYTHONPATH: '' };
+  const npx = (...args) => spawnSync('node', [join(home, 'package/bin/poise-harness.mjs'), ...args], { cwd: home, encoding: 'utf8', env });
+  const first = npx();
+  assert.equal(first.status, 0, first.stdout + first.stderr);
+  assert.match(first.stdout, new RegExp(`poise ${version.replaceAll('.', '\\.')} is installed for Claude Code, OpenCode, Codex and Pi\\.`));
+  assert.doesNotMatch(first.stdout, /Downloading/, 'the package is the source');
+  const dests = ['.claude/skills/poise', '.codex/skills/poise', '.pi/agent/skills/poise'].map((dest) => join(home, dest));
+  for (const dest of dests) {
+    await access(join(dest, 'scripts/poise.py'));
+    await access(join(dest, 'templates/core/scripts/post_edit.py.tmpl'));
+  }
+  const poise = spawnSync(join(home, '.local/bin/poise'), ['--version'], { cwd: home, encoding: 'utf8', env });
+  assert.equal(poise.stdout, `poise ${version}\n`, poise.stderr);
+  // Run again to update: what an older version left behind is gone.
+  await writeFile(join(dests[0], 'stale-file'), 'old');
+  assert.equal(npx().status, 0);
+  await assert.rejects(access(join(dests[0], 'stale-file')));
+  assert.equal(npx('--command').status, 0);
+  assert.equal(npx('--help').status, 0);
+  assert.match(npx('--help').stdout, /usage: npx poise-harness@latest/);
+  const wrong = npx('--force');
+  assert.deepEqual([wrong.status, /usage:/.test(wrong.stderr)], [2, true], 'an option it does not know installs nothing');
+  assert.equal(npx('--uninstall').status, 0);
+  for (const dest of [...dests, join(home, '.local/bin/poise'), join(home, '.local/share/poise')]) await assert.rejects(access(dest));
 });

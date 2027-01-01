@@ -582,7 +582,7 @@ test('dashboard: an installed poise command uses the newest skill of any agent',
   await cp(join(repo, 'dashboard/poise_dashboard'), join(tool, 'poise_dashboard'), { recursive: true });
   const run = () => { const done = spawnSync('python3', ['-m', 'poise_dashboard', 'doctor', w.root], { cwd: tool, encoding: 'utf8', env: { ...w.env, PYTHONPATH: tool, HOME: home, CODEX_HOME: '', PI_CODING_AGENT_DIR: '' } }); return done.stdout + done.stderr; };
   await mkdir(home, { recursive: true });
-  assert.match(run(), /not installed for any agent[^]*install\.sh/);
+  assert.match(run(), /not installed for any agent[^]*npx poise-harness@latest/);
   await cp(skill, mine, { recursive: true });
   await cp(skill, join(home, '.claude/skills/poise'), { recursive: true });
   const about = await readFile(join(mine, 'SKILL.md'), 'utf8');
