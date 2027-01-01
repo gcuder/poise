@@ -17,8 +17,7 @@ whether the plan on disk is still the one that was approved.
 The reviewer reads one document: the plan, with figures standing where they
 explain it. A figure is static HTML, CSS and SVG that the agent designs, in a
 fenced `poise-figure` block inside the plan. It is checked here, and shown in a
-frame that runs no scripts and loads nothing. A `poise-theme` block sets the
-colours and fonts that the text and all figures share.
+frame that runs no scripts and loads nothing.
 
 This enforces a workflow. It is not a security boundary: a process with write
 access to the repo can forge an approval.
@@ -47,7 +46,9 @@ import _plans  # noqa: E402
 MAX_FIGURE, MAX_FIGURE_WORDS, MAX_FIGURES, MIN_PARTS = 120_000, 90, 12, 2
 DRAWN = ("Summary", "Approach")  # sections that always need a figure
 MAX_PROSE_WORDS = 160  # in the sections that explain: Summary, Context and Approach together
-THEME = ("paper", "ink", "muted", "line", "accent", "display", "text")
+# A colour written out in a declaration or an SVG attribute, not a selector or a reference.
+COLOUR = re.compile(r":[^;{}]*?(#[0-9a-f]{3,8}\b|\b(?:rgb|hsl|oklch)a?\(|\b(?:white|black|gr[ae]y|red|green|blue)\b)[^;{}]*(?=[;}]|$)", re.I)
+ARROWS = {"\u2192", "\u2190", "\u2191", "\u2193", "->", "=>", "\u279c", "\u27f6"}
 FENCE = re.compile(r"^(`{3,}|~{3,})\s*([\w-]*)")
 
 VISUAL_HELP = (
@@ -86,7 +87,7 @@ def digest(text: str) -> str:
     for line in _body(text).splitlines():
         mark = FENCE.match(line)
         if mark and not fence:
-            fence, drawing = mark.group(1), mark.group(2) in ("poise-figure", "poise-theme")
+            fence, drawing = mark.group(1), mark.group(2) == "poise-figure"
         elif fence and line.strip().startswith(fence) and not line.strip().strip(fence[0]):
             fence = ""
         elif not fence and (heading := _plans.SECTION_RE.match(line)):
@@ -217,7 +218,6 @@ def submit(path: Path) -> dict:
         raise Invalid(f"cannot read {path.name}: {error}") from error
     now = digest(text)
     figures(text)  # raises Invalid, before anything is opened for a person
-    theme(text)
     missing = _plans.missing_sections(_body(text))
     if missing:
         raise Invalid(f"the plan is missing: {', '.join(missing)}. Fill them in from docs/exec-plans/template.md.")
@@ -374,7 +374,7 @@ def outline(text: str) -> list[dict]:
             i += 1
             if fence.group(2) == "poise-figure":
                 blocks.append({"id": number("figure"), "kind": "figure", "text": f"Figure in {current['title']}", "html": "\n".join(code)})
-            elif fence.group(2) != "poise-theme":
+            else:
                 blocks.append({"id": number(slug), "kind": "code", "text": "\n".join(code)})
             continue
         if line.startswith("#"):
@@ -446,6 +446,8 @@ class _Figure(HTMLParser):
                 self.problems.append(f"{name}={value[:60]!r}: nothing is loaded from outside; draw it or inline it")
             elif name == "style":
                 self._css(value)
+            elif name in ("fill", "stroke", "stop-color", "color"):
+                self._css(f"{name}:{value}")
             elif name == "data-part" and value:
                 self.parts[f"part:{_slugify(value)}"] = value[:120]
 
@@ -461,6 +463,8 @@ class _Figure(HTMLParser):
         if self.silent == "style":
             self._css(data)
         elif not self.silent:
+            if data.strip() in ARROWS:
+                self.problems.append(f"{data.strip()} is a typed arrow; draw it with <i class=\"arrow\"></i> or an SVG line")
             self.words += sum(1 for word in data.split() if any(c.isalnum() for c in word))
 
     def _css(self, css: str) -> None:
@@ -468,6 +472,9 @@ class _Figure(HTMLParser):
             self.problems.append("CSS loads something from outside; use system fonts and inline data")
         if re.search(r"\d[sld]?v(h|min|max|b)\b", css, re.I):
             self.problems.append("CSS uses vh, vmin or vmax; a figure is as tall as its content, so size by content, rem or vw")
+        colour = COLOUR.search(re.sub(r"/\*.*?\*/|url\([^)]*\)|var\([^)]*\)", "", css, flags=re.S))
+        if colour:
+            self.problems.append(f"{colour.group(1)} is a fixed colour and breaks in dark mode; use the variables, such as var(--accent)")
 
 
 def _blocks(text: str, kind: str) -> list[str]:
@@ -525,18 +532,6 @@ def figures(text: str) -> list[dict[str, str]]:
     return parts
 
 
-def theme(text: str) -> dict[str, str]:
-    """The plan's own colours and fonts: `--name: value;` lines. Raises Invalid."""
-    out = {}
-    for name, value in re.findall(r"--([\w-]+)\s*:\s*([^;\n]+)", "\n".join(_blocks(text, "poise-theme"))):
-        if name not in THEME:
-            raise Invalid(f"--{name} is not part of poise-theme. It has: {', '.join('--' + known for known in THEME)}.")
-        if len(value) > 160 or not re.fullmatch(r"[\w\s#%.,()'\"/+-]+", value) or "url" in value.lower():
-            raise Invalid(f"--{name} in poise-theme must be a plain colour or a list of font names.")
-        out[name] = value.strip()
-    return out
-
-
 def targets(text: str) -> dict[str, str]:
     """Everything a comment can point at, with the words the agent is shown."""
     found = {}
@@ -578,7 +573,7 @@ def view(slug: str, revision: int = 0) -> dict:
     return {
         **{key: state.get(key) for key in ("plan", "revision", "digest", "status", "version", "feedback", "drafts", "submitted_at")},
         "shown": number, "title": str(meta.get("title") or _okf.first_title(_body(text)) or slug),
-        "repo": _plans.project_dir().name, "theme": theme(text), "sections": sections,
+        "repo": _plans.project_dir().name, "sections": sections,
         "open_questions": len(_plans.open_questions(_body(text))),
     }
 
