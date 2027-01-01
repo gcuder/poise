@@ -21,11 +21,15 @@ from __future__ import annotations
 
 import os
 import re
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _config  # noqa: E402
 import _okf  # noqa: E402
+import _source  # noqa: E402
 
 UNCHECKED_RE = re.compile(r"^- \[ \]\s*(.*)$")
 CHECKED_RE = re.compile(r"^- \[[xX]\]\s*(.*)$")
@@ -39,17 +43,14 @@ PLAN_SECTIONS = ["Summary", "Context", "Scope", "Approach", "Decisions",
                  "Decision log"]
 REQUIRED_SECTIONS = ["Summary", "Approach", "Decisions", "Steps", "Verification"]
 
-# What counts as a source file for the plan gate and the docs nudge. One list,
-# so a JavaScript or C# repo is gated the same way as a Python one.
-SOURCE_EXTENSIONS = {
-    ".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".go", ".rs", ".java",
-    ".kt", ".rb", ".php", ".cs", ".swift", ".scala", ".c", ".h", ".cc", ".cpp",
-    ".hpp", ".vue", ".svelte",
-}
+# What counts as a source file for the plan gate and the docs nudge.
+SOURCE_EXTENSIONS = _source.SOURCE_EXTENSIONS
+STALE_DAYS = int(_config.load()["plan_gate"]["stale_days"])
 
 
 def project_dir() -> Path:
-    return Path(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
+    # The repo this script lives in, so a hook run from a subdirectory still finds it.
+    return Path(os.environ.get("CLAUDE_PROJECT_DIR") or Path(__file__).resolve().parent.parent)
 
 
 def active_dir() -> Path:
@@ -76,6 +77,60 @@ def iter_active_plans() -> list[Path]:
 
 def has_active_plan() -> bool:
     return bool(iter_active_plans())
+
+
+def _git(*args: str) -> str:
+    try:
+        return subprocess.run(["git", *args], cwd=project_dir(), capture_output=True,
+                              text=True, check=False).stdout.strip()
+    except OSError:
+        return ""
+
+
+def age_days(path: Path) -> int:
+    """Days since the plan last really changed.
+
+    A fresh clone or checkout gives every file a new mtime, so a recent mtime
+    on a committed, unmodified plan is checked against its last commit.
+    """
+    try:
+        changed = path.stat().st_mtime
+    except OSError:
+        return 0
+    if time.time() - changed <= STALE_DAYS * 86400 and not _git("status", "--porcelain", "--", str(path)):
+        committed = _git("log", "-1", "--format=%ct", "--", str(path))
+        if committed.isdigit():
+            changed = float(committed)
+    return max(0, int((time.time() - changed) / 86400))
+
+
+def plan_state(path: Path) -> str:
+    """`live`, `finished` (every step ticked) or `stale` (untouched too long)."""
+    info = parse_plan(path)
+    if info["total"] and not info["unchecked"]:
+        return "finished"
+    if age_days(path) > STALE_DAYS:
+        return "stale"
+    return "live"
+
+
+def live_plans() -> list[Path]:
+    """Plans someone is working from. Only these open the plan gate: a finished
+    or forgotten file in active/ must not switch the gate off for everyone."""
+    return [p for p in iter_active_plans() if plan_state(p) == "live"]
+
+
+def idle_plans() -> list[str]:
+    """One line per plan in active/ that does not count, with what to do about it."""
+    out = []
+    for path in iter_active_plans():
+        state = plan_state(path)
+        if state == "finished":
+            out.append(f"{_rel(path)} has every step ticked: commit it, and the pre-commit hook archives it.")
+        elif state == "stale":
+            out.append(f"{_rel(path)} has not changed for {age_days(path)} days: "
+                       "update it if the work is still open, or move it to completed/.")
+    return out
 
 
 def parse_plan(path: Path) -> dict:
@@ -158,7 +213,7 @@ def _rel(path: Path) -> str:
 
 def summarize_active(max_plans: int = 2) -> str | None:
     """One imperative line per active plan, or None when there are none."""
-    plans = iter_active_plans()
+    plans = live_plans()
     if not plans:
         return None
     out: list[str] = []
@@ -173,7 +228,7 @@ def summarize_active(max_plans: int = 2) -> str | None:
 
 def brief_active(max_plans: int = 2, max_steps: int = 6) -> str | None:
     """Fuller multi-line block (title, progress, unchecked steps), or None."""
-    plans = iter_active_plans()
+    plans = live_plans()
     if not plans:
         return None
     out: list[str] = []

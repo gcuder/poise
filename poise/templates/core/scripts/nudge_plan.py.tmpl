@@ -35,6 +35,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _plans  # noqa: E402
+import require_plan  # noqa: E402
 
 MULTI_STEP_VERBS = re.compile(
     r"\b(refactor|implement|migrate|rewrite|rebuild|redesign|introduce|"
@@ -84,9 +85,6 @@ def looks_multi_step(prompt: str) -> bool:
 
 
 def main() -> int:
-    if os.environ.get("POISE_NUDGE_PLAN") == "0":
-        return 0
-
     raw = sys.stdin.read()
     payload: dict = {}
     if raw.strip():
@@ -94,7 +92,16 @@ def main() -> int:
             payload = json.loads(raw)
         except json.JSONDecodeError:
             payload = {"prompt": raw}
+    if not isinstance(payload, dict):
+        payload = {}
     prompt = extract_prompt(payload) if payload else ""
+
+    # A new prompt is a new task: the plan gate starts counting files again.
+    if prompt and payload.get("session_id"):
+        require_plan.new_task(str(payload["session_id"]))
+
+    if os.environ.get("POISE_NUDGE_PLAN") == "0":
+        return 0
 
     planning = payload.get("permission_mode") == "plan"
     if planning:
@@ -106,7 +113,11 @@ def main() -> int:
         print("POISE: " + active)
         return 0
 
-    # 2. No active plan: if the task looks multi-step, direct the agent to make one.
+    # A finished or forgotten file in active/ is not a plan to work from: say so.
+    for line in _plans.idle_plans():
+        print("POISE: " + line)
+
+    # 2. No live plan: if the task looks multi-step, direct the agent to make one.
     if not planning and looks_multi_step(prompt):
         print(
             "POISE: this task looks multi-step. Before editing any files, produce "

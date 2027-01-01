@@ -1,0 +1,14 @@
+{
+  "name": "poise",
+  "description": "poise: an agent harness generator for Claude Code, Codex, OpenCode and Pi.",
+  "owner": {
+    "name": "gcuder"
+  },
+  "plugins": [
+    {
+      "name": "poise",
+      "source": "./",
+      "description": "Generate an agent harness for any repository."
+    }
+  ]
+}

@@ -107,6 +107,23 @@ def gc_block() -> str | None:
     return "\n".join(lines)
 
 
+def coverage_note() -> str | None:
+    """Say once per session what the boundary linter cannot read, and a broken config."""
+    try:
+        import _config
+        import check_architecture
+
+        if _config.problem():
+            return _config.problem()
+        unread = check_architecture.unread_extensions()
+        if unread and check_architecture.LAYERS:
+            return ("Boundaries are NOT checked for " + ", ".join(unread) + " files: the linter reads "
+                    "Python, TypeScript/JavaScript, Go and Rust. Keep to the layer model by hand there.")
+    except Exception:  # the brief must never fail over a note
+        return None
+    return None
+
+
 def main() -> int:
     if os.environ.get("POISE_BRIEF") == "0":
         return 0
@@ -136,6 +153,10 @@ def main() -> int:
         )
 
     if source not in ("resume", "compact"):
+        note = coverage_note()
+        if note:
+            lines.append("")
+            lines.append(note)
         gc = gc_block()
         if gc:
             lines.append("")

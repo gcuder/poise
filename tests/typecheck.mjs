@@ -1,14 +1,14 @@
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { repo, adapter, render, extensionValues, opencodeValues } from './fixtures.mjs';
+import { repo, adapter, render } from './fixtures.mjs';
 
 // Typecheck each generated TypeScript adapter against the pinned agent API, so
 // a template written for an API that does not exist fails here, not in a user's repo.
 const opencode = join(repo, 'poise/templates/agents/opencode');
 const targets = [
-  ['.pi/extensions/harness.ts', join(adapter, '.pi/extensions/harness.ts.tmpl'), extensionValues],
-  ['.opencode/plugins/harness.ts', join(opencode, '.opencode/plugins/harness.ts.tmpl'), opencodeValues],
+  ['.pi/extensions/harness.ts', join(adapter, '.pi/extensions/harness.ts.tmpl'), { REPO_NAME: 'fixture' }],
+  ['.opencode/plugins/harness.ts', join(opencode, '.opencode/plugins/harness.ts.tmpl'), { REPO_NAME: 'fixture' }],
 ];
 
 const root = await mkdtemp(join(repo, '.pi-test-typecheck-'));

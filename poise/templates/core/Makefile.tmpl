@@ -1,4 +1,4 @@
-.PHONY: run test lint format check-arch check-style check gc plan check-docs docs-index migrate-docs deploy help
+.PHONY: run test lint format deploy help
 
 run:
 	{{RUN_CMD}}
@@ -8,58 +8,9 @@ test:
 
 lint:
 	{{LINT_CMD}}
-	{{TYPECHECK_CMD}}
 
 format:
 	{{FORMAT_CMD}}
-
-# Boundary linter — every violation includes a remediation instruction
-check-arch:
-	@echo "Checking architecture boundaries..."
-	{{CHECK_ARCH_CMD}}
-	@echo "Running structural tests..."
-	{{STRUCTURAL_TEST_CMD}}
-
-# Style / golden-principles linter (size, logging, naming, components)
-check-style:
-	@echo "Checking style invariants..."
-	{{CHECK_STYLE_CMD}}
-	@echo "Running structural style tests..."
-	{{STRUCTURAL_STYLE_TEST_CMD}}
-
-# Full mechanical check — arch + style. CI should target this.
-check: check-arch check-style
-
-# Garbage collection — deterministic sweep, then agent judgment pass
-# Static sweep is read-only and exits 0 always; the agent command does
-# the parts that require taste.
-gc:
-	@echo "Running deterministic gc sweep..."
-	{{GC_STATIC_CMD}} | tee docs/.gc-report-$$(date +%Y%m%d).md
-	@echo "Static report saved."
-	@echo "For the judgment-required passes, run /sync-docs in your agent."
-
-# Create a new execution plan
-plan:
-ifndef name
-	$(error Usage: make plan name=<slug>)
-endif
-	@sed -e "s|<Title>|$(name)|g" -e "s|<timestamp>|$$(date -u +%Y-%m-%dT%H:%M:%SZ)|" \
-	     -e "s|<you>|$$(git config user.email || echo unknown)|" \
-	     docs/exec-plans/template.md > docs/exec-plans/active/$(name).md
-	@echo "Plan created: docs/exec-plans/active/$(name).md"
-
-# docs/ is an OKF v0.2 knowledge bundle. Advisory — not part of `check`.
-check-docs:
-	python3 scripts/check_okf.py
-
-# Regenerate the index.md listings from each file's frontmatter
-docs-index:
-	python3 scripts/check_okf.py --write-index
-
-# Upgrade docs/ written in the pre-OKF poise format. Dry run unless APPLY=1.
-migrate-docs:
-	python3 scripts/migrate_okf.py $(if $(APPLY),--apply,)
 
 deploy:
 	{{DEPLOY_CMD}}
@@ -67,40 +18,9 @@ deploy:
 help:
 	@echo "{{REPO_NAME}}"
 	@echo ""
-	@echo "Dev:      make run"
-	@echo "Test:     make test"
-	@echo "Quality:  make lint | make format | make check (arch + style)"
-	@echo "Harness:  make gc | make plan name=<slug>"
-	@echo "Docs:     make check-docs | make docs-index | make migrate-docs [APPLY=1]"
-	@echo "Deploy:   make deploy"
+	@echo "Dev:      make run | make test | make lint | make format | make deploy"
+	@echo "Harness:  make check (boundaries + style) | make gc | make plan name=<slug>"
+	@echo "Docs:     make check-docs | make docs-index"
 
-# Language defaults:
-#
-# Python:
-#   RUN_CMD:             uvicorn app.main:app --reload
-#   TEST_CMD:            pytest tests/ -v
-#   LINT_CMD:            ruff check .
-#   TYPECHECK_CMD:       mypy --strict .
-#   FORMAT_CMD:          ruff format . && ruff check . --fix
-#   CHECK_ARCH_CMD:           python scripts/check_architecture.py
-#   STRUCTURAL_TEST_CMD:       pytest tests/test_architecture.py -v
-#   CHECK_STYLE_CMD:           python scripts/check_style.py
-#   STRUCTURAL_STYLE_TEST_CMD: pytest tests/test_style.py -v
-#   GC_STATIC_CMD:             python scripts/gc_static.py
-#
-# TypeScript:
-#   RUN_CMD:             npx ts-node src/index.ts
-#   TEST_CMD:            npx jest
-#   LINT_CMD:            npx eslint .
-#   TYPECHECK_CMD:       npx tsc --noEmit
-#   FORMAT_CMD:          npx prettier --write .
-#   CHECK_ARCH_CMD:      npx ts-node scripts/check_architecture.ts
-#   STRUCTURAL_TEST_CMD: npx jest tests/architecture.test.ts
-#
-# Go:
-#   RUN_CMD:             go run ./cmd/...
-#   TEST_CMD:            go test ./...
-#   LINT_CMD:            golangci-lint run
-#   TYPECHECK_CMD:       go vet ./...
-#   FORMAT_CMD:          gofmt -w .
-#   CHECK_ARCH_CMD:      go run scripts/check_architecture.go
+# Harness targets (check, gc, plan, check-docs, docs-index). Managed by poise.
+include poise.mk

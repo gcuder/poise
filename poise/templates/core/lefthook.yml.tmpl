@@ -1,7 +1,7 @@
 # lefthook.yml — {{REPO_NAME}}
-# Install: {{LEFTHOOK_INSTALL_CMD}}
+# Install: brew install lefthook (or see https://lefthook.dev), then `lefthook install`
 # Feedback layers (fastest → slowest):
-#   post-write hook (ms) → pre-commit (s) → CI (min) → human review (h)
+#   post-edit hook (ms) → pre-commit (s) → CI (min) → human review (h)
 
 # Jobs run in order and stop at the first failure, so plan-archive only runs
 # once every check has passed and the plan gate has seen the plan in active/.
@@ -9,42 +9,24 @@
 pre-commit:
   piped: true
   jobs:
-    - name: format
+    # The same runner the agent hooks call: the format / lint `checks` from
+    # poise.json, then the boundary and style linters, on the staged files.
+    - name: checks
       glob: "{{SOURCE_GLOB}}"
-      run: {{FORMAT_CMD}} {staged_files}
+      run: python3 scripts/post_edit.py {staged_files}
       stage_fixed: true
-
-    - name: lint
-      glob: "{{SOURCE_GLOB}}"
-      run: {{LINT_CMD}} {staged_files}
-      stage_fixed: true
-
-    - name: architecture
-      glob: "{{SOURCE_GLOB}}"
-      run: {{CHECK_ARCH_CMD}} {staged_files}
       fail_text: |
-        Architecture boundary violation.
-        Read the REMEDIATION instruction above and fix the import.
-        Do not bypass this check.
+        A check failed. Read each REMEDIATION line above and fix the code.
+        Rules live in poise.json; do not bypass this check.
 
-    - name: style
-      glob: "{{SOURCE_GLOB}}"
-      run: {{CHECK_STYLE_CMD}} {staged_files}
-      fail_text: |
-        Style / golden-principle violation.
-        Read the REMEDIATION instruction above and fix the code.
-        Do not bypass this check.
-
-    # Plan gate (agent-agnostic backstop; on by default). Blocks a commit that
-    # changes more than two source files with no execution plan in
-    # docs/exec-plans/active/. This is the guaranteed gate for agents without
-    # an edit-time hook (e.g. Codex). Disable with POISE_GATE=0.
+    # Plan gate (commit-time backstop). A commit that changes more than two
+    # source files with no live execution plan is blocked when a coding agent
+    # makes it, and only warned about when a person does. Set
+    # plan_gate.commit in poise.json to "block" or "off". Disable: POISE_GATE=0.
     - name: plan-gate
       run: python3 scripts/require_plan.py --staged
       fail_text: |
-        Plan gate: this commit changes more than two source files with no
-        execution plan. Create docs/exec-plans/active/<slug>.md first, then
-        commit. Disable with POISE_GATE=0.
+        Plan gate: create docs/exec-plans/active/<slug>.md first, then commit.
 
     # A finished plan moves to completed/ in the commit that finishes it. The
     # move, the log entry, every plan edit and the index listings are staged
@@ -54,67 +36,18 @@ pre-commit:
 
 pre-push:
   commands:
-    typecheck:
-      run: {{TYPECHECK_CMD}}
-      fail_text: "Type errors found. Run: make lint"
-
-    tests:
-      run: {{TEST_CMD}}
-      fail_text: "Tests failed. Run: make test"
-
-    architecture-full:
-      run: {{CHECK_ARCH_CMD}}
+{{PRE_PUSH_PROJECT_COMMANDS}}    architecture-full:
+      run: python3 scripts/check_architecture.py
       fail_text: "Architecture violations. Fix all before pushing."
 
     style-full:
-      run: {{CHECK_STYLE_CMD}}
+      run: python3 scripts/check_style.py
       fail_text: "Style violations. Fix all before pushing."
-
-    structural-tests:
-      run: {{STRUCTURAL_TEST_CMD}}
-      fail_text: "Structural tests failed — codebase drifted from architecture model."
-
-    structural-style-tests:
-      run: {{STRUCTURAL_STYLE_TEST_CMD}}
-      fail_text: "Structural style tests failed — codebase drifted from golden principles."
 
 # Post-merge: deterministic doc-gardening sweep.
 # Read-only — exits 0 always so it never blocks merges. The report is
-# tee'd to docs/.gc-report-YYYYMMDD.md (gitignored); scripts/session_brief.py
-# lists the newest report's findings at the start of the next agent session.
+# tee'd to docs/.gc-report-YYYYMMDD.md (gitignored).
 post-merge:
   commands:
     gc-static:
-      run: {{GC_STATIC_CMD}} | tee docs/.gc-report-$(date +%Y%m%d).md
-
-# Language defaults:
-#
-# Python:
-#   LEFTHOOK_INSTALL_CMD: brew install lefthook && lefthook install
-#   SOURCE_GLOB:          "*.py"
-#   FORMAT_CMD:           ruff format
-#   LINT_CMD:             ruff check --fix
-#   TYPECHECK_CMD:        mypy --strict .
-#   CHECK_ARCH_CMD:            python scripts/check_architecture.py
-#   CHECK_STYLE_CMD:           python scripts/check_style.py
-#   TEST_CMD:                  pytest tests/ -x -q
-#   STRUCTURAL_TEST_CMD:       pytest tests/test_architecture.py -v
-#   STRUCTURAL_STYLE_TEST_CMD: pytest tests/test_style.py -v
-#
-# TypeScript:
-#   SOURCE_GLOB:          "*.{ts,tsx}"
-#   FORMAT_CMD:           npx prettier --write
-#   LINT_CMD:             npx eslint --fix
-#   TYPECHECK_CMD:        npx tsc --noEmit
-#   CHECK_ARCH_CMD:       npx ts-node scripts/check_architecture.ts
-#   TEST_CMD:             npx jest --bail
-#   STRUCTURAL_TEST_CMD:  npx jest tests/architecture.test.ts
-#
-# Go:
-#   SOURCE_GLOB:          "*.go"
-#   FORMAT_CMD:           gofmt -w
-#   LINT_CMD:             golangci-lint run
-#   TYPECHECK_CMD:        go vet ./...
-#   CHECK_ARCH_CMD:       go run scripts/check_architecture.go
-#   TEST_CMD:             go test ./... -count=1
-#   STRUCTURAL_TEST_CMD:  go test ./tests/architecture/...
+      run: python3 scripts/gc_static.py | tee docs/.gc-report-$(date +%Y%m%d).md

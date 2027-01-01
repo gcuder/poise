@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { discoverAndLoadExtensions, withFileMutationQueue } from '@earendil-works/pi-coding-agent';
 import { fixture } from './fixtures.mjs';
@@ -28,7 +28,7 @@ test('Pi discovers and loads the generated TypeScript extension with its real ji
 
 test('post-write formatter participates in Pi file-mutation queue', async (t) => {
   const f = await fixture(t);
-  await f.put('source.py', 'x = 1\n');
+  await f.put('source.py', 'import forbidden_sdk\n');
   let release;
   let acquired;
   const ready = new Promise((resolve) => { acquired = resolve; });
@@ -46,32 +46,32 @@ test('post-write formatter participates in Pi file-mutation queue', async (t) =>
   assert.equal(finished, false);
   release();
   await lock;
-  assert.match(output(await result), /Architecture check passed/);
+  assert.match(output(await result), /POISE POST-WRITE CHECKS — source\.py\n\nBOUNDARY VIOLATION source\.py:1/);
 });
 
 test('running hooks are cancellable and timeout failures remain model-visible', async (t) => {
   const checks = [{ extensions: ['.py'], command: 'python3', args: ['-c', 'import time; time.sleep(30)'] }];
-  const f = await fixture(t, { PI_CHECKS_JSON: JSON.stringify(checks) },
-    (source) => source.replace('const TIMEOUT_MS = 120_000;', 'const TIMEOUT_MS = 300;'));
-  await f.put('source.py', 'x = 1\n');
+  const f = await fixture(t, { checks, check_timeout_seconds: 0.3 });
+  await f.put('source.py', 'import forbidden_sdk\n');
   const controller = new AbortController();
   const pending = f.handlers.get('tool_result')(eventFor('source.py'), { ...f.ctx, signal: controller.signal });
   setTimeout(() => controller.abort(), 50);
   const cancelled = await pending;
   assert.match(output(cancelled), /hook cancelled/);
   assert.match(output(cancelled), /REMEDIATION/);
+  // A check that hangs is stopped; the checks after it still run.
   const timedOut = await f.handlers.get('tool_result')(eventFor('source.py'), f.ctx);
-  assert.match(output(timedOut), /timed out/);
-  assert.match(output(timedOut), /Architecture check passed/);
+  assert.match(output(timedOut), /python3 timed out after 0\.3s/);
+  assert.match(output(timedOut), /Forbidden import: 'forbidden_sdk'/);
 });
 
-test('language-specific architecture configuration runs instead of the Python-only checker', async (t) => {
-  const f = await fixture(t, { PI_ARCH_CHECK_JSON: JSON.stringify({
-    extensions: ['.ts', '.tsx'], command: 'python3', args: ['ts_arch_fixture.py', '{file}'],
-  }) });
-  await f.put('ts_arch_fixture.py', 'import sys\nassert sys.argv[1].endswith(".tsx")\nprint("TS BOUNDARY VIOLATION: REMEDIATION: import from the service layer")\nsys.exit(1)\n');
-  await f.put('source.tsx', 'export const value = 1;\n');
-  const result = await f.handlers.get('tool_result')(eventFor('source.tsx'), f.ctx);
-  assert.match(output(result), /TS BOUNDARY VIOLATION/);
-  assert.doesNotMatch(output(result), /Architecture check passed/);
+test('the extension itself holds no project settings and marks the shell for the commit gate', async (t) => {
+  const f = await fixture(t);
+  const source = await readFile(join(f.root, '.pi/extensions/harness.ts'), 'utf8');
+  assert.doesNotMatch(source, /\{\{|CHECKS|DANGEROUS/);
+  assert.equal(process.env.POISE_AGENT, 'pi');
+  // A TypeScript file is boundary-checked by the same linter, with no extra setup.
+  await f.put('primitive/types.ts', 'import { run } from "../service/run";\n');
+  const result = await f.handlers.get('tool_result')(eventFor('primitive/types.ts'), f.ctx);
+  assert.match(output(result), /BOUNDARY VIOLATION primitive\/types\.ts:1\n  'primitive\/' imports from 'service\/', a later layer\./);
 });

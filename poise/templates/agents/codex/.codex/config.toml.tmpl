@@ -1,21 +1,22 @@
 # .codex/config.toml — {{REPO_NAME}}
 #
-# Codex project-local config. Registers SessionStart, UserPromptSubmit and
-# Stop hooks that delegate to the shared scripts under scripts/.
+# Codex project-local config. Registers hooks that delegate to the shared
+# scripts under scripts/. Keep the lines between the poise markers as they
+# are: `poise.py upgrade` replaces that block and leaves the rest of this file.
 #
 # Shape: event → matcher group → handler. Each handler needs `type`.
 # Codex loads project hooks only from a trusted project, and asks you to
-# review new hooks with /hooks before it runs them.
+# review new or changed hooks with /hooks before it runs them.
 #
 # What reaches the model:
-#   SessionStart, UserPromptSubmit — plain stdout is added as developer context.
-#   Stop — plain text is invalid; the hook prints JSON (see stop_nudge.sh).
-#
-# The plan GATE (require_plan.py) is enforced agent-agnostically by lefthook
-# pre-commit, which covers Codex.
+#   SessionStart, UserPromptSubmit  plain stdout is added as developer context
+#   PreToolUse                      exit 2 blocks the call; stderr is the reason
+#   PostToolUse                     exit 2 replaces the tool result with stderr
+#   Stop                            plain text is invalid; see stop_nudge.sh
 #
 # Reference: https://developers.openai.com/codex/hooks
 
+# >>> poise hooks >>>
 [[hooks.SessionStart]]
 
 [[hooks.SessionStart.hooks]]
@@ -28,8 +29,36 @@ command = 'bash "$(git rev-parse --show-toplevel)/.codex/hooks/session_start.sh"
 type = "command"
 command = 'bash "$(git rev-parse --show-toplevel)/.codex/hooks/user_prompt_submit.sh"'
 
+# Command guard: blocks destructive commands and ones that print credentials.
+[[hooks.PreToolUse]]
+matcher = "^Bash$"
+
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = 'bash "$(git rev-parse --show-toplevel)/.codex/hooks/pre_bash.sh"'
+timeout = 30
+
+# Plan gate: blocks the third source file edited with no live execution plan.
+[[hooks.PreToolUse]]
+matcher = "^(apply_patch|Edit|Write)$"
+
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = 'bash "$(git rev-parse --show-toplevel)/.codex/hooks/pre_edit.sh"'
+timeout = 30
+
+# Post-edit checks: format, lint, boundaries, style on the files just patched.
+[[hooks.PostToolUse]]
+matcher = "^(apply_patch|Edit|Write)$"
+
+[[hooks.PostToolUse.hooks]]
+type = "command"
+command = 'bash "$(git rev-parse --show-toplevel)/.codex/hooks/post_edit.sh"'
+timeout = 300
+
 [[hooks.Stop]]
 
 [[hooks.Stop.hooks]]
 type = "command"
 command = 'bash "$(git rev-parse --show-toplevel)/.codex/hooks/stop_nudge.sh"'
+# <<< poise hooks <<<

@@ -40,7 +40,7 @@ make format    # {{FORMAT_TOOL}} (auto-fix, non-blocking)
 make check-arch  # boundary linter (CI-blocking)
 ```
 
-These also run via pre-commit hook (lefthook). The post-write hook runs
+These also run via pre-commit hook (lefthook). The post-edit checks run
 the boundary linter after every file write during agent sessions.
 
 ---

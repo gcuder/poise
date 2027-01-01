@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# .codex/hooks/post_edit.sh — {{REPO_NAME}}
+#
+# Codex PostToolUse hook on apply_patch. The shared runner reads the patched
+# files from the patch headers, formats and lints them with the `checks` from
+# poise.json, then runs the boundary and style linters. Findings go to stderr
+# with exit 2, which Codex puts in place of the tool result. The patch has
+# already been applied — exit 2 reports, it does not undo.
+#
+# Silence with POISE_CHECKS=0.
+
+set -uo pipefail
+
+command -v python3 >/dev/null 2>&1 || exit 0
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+python3 "$ROOT/scripts/post_edit.py" --hook

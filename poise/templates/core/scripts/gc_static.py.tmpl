@@ -21,15 +21,15 @@ Usage:
 
 import re
 import sys
-import time
 from datetime import datetime, timezone
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
+import _plans  # noqa: E402
 import check_okf  # noqa: E402
 
-STALE_PLAN_DAYS: int = 30
+STALE_PLAN_DAYS: int = _plans.STALE_DAYS  # the plan gate ignores plans older than this too
 
 DOCS = REPO_ROOT / "docs"
 PLANS_ACTIVE = DOCS / "exec-plans" / "active"
@@ -40,10 +40,6 @@ MD_LINK = re.compile(r"\[[^\]]*\]\(([^)#]+)\)")
 # Code is not prose: `x[i](y)` in a sample must not read as a link.
 FENCED_CODE = re.compile(r"^ {0,3}(`{3,}|~{3,})[^\n]*\n.*?^ {0,3}\1[`~]*[ \t]*$", re.MULTILINE | re.DOTALL)
 INLINE_CODE = re.compile(r"(`+)[^`\n].*?\1")
-
-
-def _age_days(path: Path) -> int:
-    return int((time.time() - path.stat().st_mtime) / 86400)
 
 
 def check_fully_ticked_plans() -> list[str]:
@@ -68,7 +64,7 @@ def check_stale_plans() -> list[str]:
         return []
     findings: list[str] = []
     for plan in sorted(PLANS_ACTIVE.glob("*.md")):
-        age = _age_days(plan)
+        age = _plans.age_days(plan)
         if age > STALE_PLAN_DAYS:
             findings.append(
                 f"PLAN_STALE: {plan.relative_to(REPO_ROOT)} — "
@@ -102,7 +98,7 @@ def all_sections() -> list[tuple[str, list[str]]]:
     """Every check, as (section title, findings). Also read by session_brief.py."""
     return [
         ("Completed plans (move to completed/)", check_fully_ticked_plans()),
-        ("Stale plans (mtime)",                  check_stale_plans()),
+        ("Stale plans (no recent change)",                  check_stale_plans()),
         ("Stale knowledge (stale_after)",        check_okf.stale_findings(DOCS)),
         ("OKF conformance",                      check_okf.conformance_findings(DOCS)
                                                  + check_okf.index_findings(DOCS)),

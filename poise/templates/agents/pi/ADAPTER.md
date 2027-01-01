@@ -4,7 +4,7 @@
 
 | Generated file | Purpose |
 |---|---|
-| `.pi/extensions/harness.ts` | Native session brief, prompt reminders, edit gate, command guard, post-write feedback, and end-of-run reminders; names finished plans that need a commit via the core `scripts/archive_plans.py --check`; the lefthook pre-commit does the move |
+| `.pi/extensions/harness.ts` | Native session brief, prompt reminders, edit gate, command guard, post-edit feedback, and end-of-run reminders; names finished plans that need a commit via the core `scripts/archive_plans.py --check`; the lefthook pre-commit does the move |
 | `.pi/prompts/plan.md` | `/plan <task>` — create a versioned plan and ask for approval |
 | `.pi/prompts/sync-docs.md` | `/sync-docs` — read-only drift audit |
 
@@ -12,8 +12,8 @@
 
 - Pi **0.99.2 or newer** (`@earendil-works/pi-coding-agent` API). Older builds
   using `@mariozechner/pi-coding-agent` are not supported by this template.
-- Node.js 22.19+ (Pi requirement), Python 3.10+, Git, and the repository's
-  formatter/linter executables on PATH.
+- Node.js 22.19+ (Pi requirement), Python 3.10+, Git, and the formatter and
+  linter named in `poise.json` → `checks` on PATH.
 - Review and trust the generated project resources. Start Pi from the repo
   root and grant project trust, then `/reload` after generation. For automation
   use a reviewed saved trust decision or `pi --approve -p "<task>"`.
@@ -33,63 +33,31 @@ plan information as the only guidance.
 | Pi event | Behavior |
 |---|---|
 | `session_start` | Runs `session_brief.py`; persists a visible custom message in model context |
-| `before_agent_start` | Returns a context message with fresh brief and `nudge_plan.py` output |
-| `tool_call` | Gates built-in `write`/`edit` via `require_plan.py --pretooluse`; guards `bash`/`powershell` command strings |
-| `tool_result` | After successful `write`/`edit`, runs ordered formatter/linter commands, architecture and style checks; appends output to the tool result |
+| `before_agent_start` | Returns a context message with fresh brief and `nudge_plan.py` output; each prompt starts a new file count for the plan gate |
+| `tool_call` | Gates built-in `write`/`edit` via `require_plan.py --pretooluse`; guards `bash`/`powershell` command strings via `guard_command.py` |
+| `tool_result` | After successful `write`/`edit`, runs `post_edit.py` (format → lint → boundaries → style); appends output to the tool result |
 | `agent_before_settle` | On successful completion, archives finished plans and appends a docs reminder, without requesting another model turn |
 
 Scripts receive JSON on stdin, run from the harness root, and inherit the
-`POISE_*` escape hatches. Hook failures are model-visible; gate failures block
+`POISE_*` escape hatches (`POISE_BRIEF`, `POISE_NUDGE_PLAN`, `POISE_NUDGE_DOCS`,
+`POISE_GATE`, `POISE_CHECKS`, `POISE_GUARD`; set to `0` to switch one off). Hook failures are model-visible; gate failures block
 rather than silently permitting edits. Cancellation and timeouts kill the hook
 process. Output is bounded (12,000 characters) to protect context and memory.
 
 Gate invocations are serialized to prevent parallel tool calls losing updates
 in the shared Python state file. State keys include the root and Pi session ID,
-so unrelated repositories/sessions do not share the gate count. Counts remain
-session-scoped (including attempted blocked paths), not task-scoped: start a
-new Pi session for an unrelated task. Switching transcript branches does not
-reset the gate. Checks are serialized and use Pi's file-mutation queue for the
+so unrelated repositories/sessions do not share the gate count. Counts are
+per task: each new prompt starts again at zero. Switching transcript branches
+does not reset the gate. The extension sets `POISE_AGENT=pi` so the
+commit-time gate knows an agent is committing. Checks are serialized and use Pi's file-mutation queue for the
 formatted file so built-in writes cannot race the formatter on that path.
 
-## Generator configuration
+## Configuration
 
-Fill `PI_CHECKS_JSON` with an ordered JSON array of format/lint command specs:
-
-```json
-[
-  {"extensions": [".py"], "command": "ruff", "args": ["format", "{file}"]},
-  {"extensions": [".py"], "command": "ruff", "args": ["check", "{file}"]}
-]
-```
-
-Examples for other stacks:
-- TypeScript: `npx prettier --write {file}`, then `npx eslint {file}`.
-- Go: `gofmt -w {file}`, then the repo's `golangci-lint run` command.
-- Rust: `rustfmt {file}`, then the repo's `cargo clippy` command.
-
-Express each command as `command` plus separate argv strings. Never inject
-shell snippets. Prefer existing repo commands/tool versions. Checks should
-lint without auto-fixes; the formatter is the intentional file mutation.
-Include required package/workspace arguments, and use `[]` only when no
-formatter/linter exists (tell the user what enforcement is missing).
-
-Fill `DANGEROUS_PATTERNS_TS` and `SECRET_PATTERNS_TS` with additional JavaScript
-regex literals appropriate to the deployment target/secret conventions, or
-empty strings. Do not include literal credentials. Add a Secrets section to
-`docs/conventions.md` so guard remediation anchors resolve.
-
-Fill `PI_ARCH_CHECK_JSON` with one architecture command spec. For Python:
-
-```json
-{"extensions": [".py"], "command": "python3", "args": ["scripts/check_architecture.py", "{file}"]}
-```
-
-The core architecture checker inspects **Python imports only**. For non-Python
-repos, generate the language-specific architecture checker and configure that
-command, or use `null` and report architecture enforcement as unavailable.
-Unsupported source file types produce an explicit model-visible coverage gap,
-not a misleading successful no-op scan. The core style checker can inspect
-other source extensions when configured accordingly.
+None in this adapter. Every setting (post-edit commands, guard patterns, layer
+rules, plan-gate thresholds) is read from `poise.json` at the repo root by the
+shared `scripts/*.py`. These files are managed: `poise.py upgrade` rewrites
+them, so change behaviour in `poise.json`, not here.
 
 ## Known limitations
 
@@ -110,6 +78,10 @@ other source extensions when configured accordingly.
 - Start Pi at the root for normal project resource discovery. Explicit loading
   from a subdirectory (`pi -e /repo/.pi/extensions/harness.ts`) is supported by
   the adapter's path handling, but prompt/resource discovery remains Pi's job.
+
+Not verified in a live Pi session for this release: the test suite loads the
+extension through Pi's real extension runtime and drives every event, but no
+model-backed session was run.
 
 Upstream references: [extensions](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/extensions.md),
 [project trust](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/security.md),

@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""
+Post-edit checks for {{REPO_NAME}}.
+
+One runner for every agent. Right after an agent edits a file it runs, in
+order: the `checks` from poise.json (formatter, linter), the boundary linter
+and the style linter. It prints only what needs fixing.
+
+  post_edit.py FILE...     findings on stdout, exit 1
+  post_edit.py --hook      hook JSON on stdin (`tool_input.file_path`, or an
+                           apply_patch body); findings on stderr, exit 2,
+                           which Claude Code and Codex show to the model
+
+The edit has already happened: a non-zero exit reports, it does not undo.
+Files under docs/, outside the repo, or deleted are skipped.
+
+Silence with POISE_CHECKS=0.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _config  # noqa: E402
+import _source  # noqa: E402
+import check_architecture  # noqa: E402
+import check_style  # noqa: E402
+
+CONFIG = _config.load()
+LIMIT = 10_000  # below the adapters' own 12,000 cap, so this script's truncation note survives
+
+
+def run_check(check: dict, path: Path) -> str | None:
+    """Run one configured command on the file; its output if it failed."""
+    command = str(check.get("command") or "")
+    args = [str(arg).replace("{file}", str(path)) for arg in check.get("args") or []]
+    timeout = float(CONFIG["check_timeout_seconds"])
+    try:
+        done = subprocess.run([command, *args], cwd=_source.REPO_ROOT, capture_output=True,
+                              text=True, errors="replace", timeout=timeout, stdin=subprocess.DEVNULL)
+    except FileNotFoundError:
+        return (f"POISE: cannot run {command}: it is not installed.\n"
+                "  REMEDIATION: install it (see docs/workflows.md) or remove the check from poise.json.")
+    except subprocess.TimeoutExpired:
+        return (f"POISE: {command} timed out after {timeout:g}s.\n"
+                "  REMEDIATION: run it by hand to see why, or raise check_timeout_seconds in poise.json.")
+    except OSError as error:
+        return f"POISE: cannot run {command}: {error}"
+    if done.returncode == 0:
+        return None
+    output = (done.stdout + done.stderr).strip()
+    return f"{command} {' '.join(check.get('args') or [])} (exit {done.returncode}):\n{output}".strip()
+
+
+def findings(path: Path) -> list[str]:
+    found: list[str] = []
+    for check in CONFIG["checks"]:
+        if path.suffix in (check.get("extensions") or []):
+            result = run_check(check, path)
+            if result:
+                found.append(result)
+    # A formatter may have rewritten the file: the linters read it afterwards.
+    if check_architecture.is_checked(path):
+        found += [v.rstrip() for v in check_architecture.check_file(path)]
+    if check_style.is_checked(path):
+        found += [v.rstrip() for v in check_style.check_file(path)]
+    return found
+
+
+def report(files: list[Path]) -> str:
+    sections: list[str] = []
+    for path in dict.fromkeys(files):
+        if not path.is_file() or "docs" in _source.rel(path).parts[:1]:
+            continue
+        found = findings(path)
+        if found:
+            sections.append(f"POISE POST-WRITE CHECKS — {_source.rel(path)}\n\n" + "\n\n".join(found))
+    if not sections:
+        return ""
+    text = "\n\n".join(sections) + "\n\nFix these before writing more code. Each violation names its REMEDIATION."
+    return text if len(text) <= LIMIT else text[:LIMIT] + "\n[poise output truncated]"
+
+
+def main() -> int:
+    if os.environ.get("POISE_CHECKS") == "0":
+        return 0
+    hook = "--hook" in sys.argv[1:]
+    if hook:
+        try:
+            payload = json.loads(sys.stdin.read() or "{}")
+        except ValueError:
+            payload = {}
+        files = _source.hook_files(payload if isinstance(payload, dict) else {})
+    else:
+        files = [Path(arg).resolve() for arg in sys.argv[1:] if not arg.startswith("--")]
+        files = [f for f in files if f == _source.REPO_ROOT or _source.REPO_ROOT in f.parents]
+    text = report(files)
+    if not text:
+        return 0
+    print(text, file=sys.stderr if hook else sys.stdout)
+    return 2 if hook else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

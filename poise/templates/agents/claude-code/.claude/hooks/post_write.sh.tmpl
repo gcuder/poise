@@ -2,81 +2,17 @@
 # .claude/hooks/post_write.sh — {{REPO_NAME}}
 #
 # PostToolUse hook: runs after every Write / Edit.
-# Order: format → lint → architecture → style, fastest first.
+# Forwards Claude Code's JSON (stdin) to the shared runner, which formats and
+# lints the file with the `checks` from poise.json, then runs the boundary and
+# style linters.
 #
-# Claude Code sends the tool call as JSON on stdin; the edited file is
-# `tool_input.file_path`. Plain stdout from a PostToolUse hook is NOT shown to
-# the model, so findings go to stderr with exit 2: that is the documented way
-# to put text next to the tool result. The edit has already happened — exit 2
-# here reports, it does not undo.
+# Plain stdout from a PostToolUse hook is NOT shown to the model, so the runner
+# prints findings to stderr and exits 2: that puts them next to the tool
+# result. The edit has already happened — exit 2 reports, it does not undo.
 #
 # Silence with POISE_CHECKS=0.
 
 set -uo pipefail
 
-[ "${POISE_CHECKS:-1}" = "0" ] && exit 0
 command -v python3 >/dev/null 2>&1 || exit 0
-
-INPUT=$(cat)
-PROJECT_DIR="${CLAUDE_PROJECT_DIR:-$PWD}"
-cd "$PROJECT_DIR" || exit 0
-
-FILE=$(printf '%s' "$INPUT" | python3 -c '
-import json, sys
-try:
-    print((json.load(sys.stdin).get("tool_input") or {}).get("file_path") or "")
-except Exception:
-    pass
-' 2>/dev/null) || FILE=""
-[ -n "$FILE" ] && [ -f "$FILE" ] || exit 0
-
-EXT="${FILE##*.}"
-REPORT=""
-say() { REPORT+="$1"$'\n\n'; }
-
-# ── 1. Format ─────────────────────────────────────────────────────────────────
-{{FORMAT_BLOCK}}
-# Python:     if [ "$EXT" = "py" ]; then ruff format "$FILE" --quiet >/dev/null 2>&1 || true; fi
-# TypeScript: if [[ "$EXT" =~ ^(ts|tsx)$ ]]; then npx prettier --write "$FILE" --log-level silent >/dev/null 2>&1 || true; fi
-# Go:         if [ "$EXT" = "go" ]; then gofmt -w "$FILE" >/dev/null 2>&1 || true; fi
-# Rust:       if [ "$EXT" = "rs" ]; then rustfmt "$FILE" >/dev/null 2>&1 || true; fi
-
-# ── 2. Lint ───────────────────────────────────────────────────────────────────
-{{LINT_BLOCK}}
-# Python:
-# if [ "$EXT" = "py" ]; then
-#   OUT=$(ruff check "$FILE" --output-format=concise 2>&1) || say "RUFF LINT ISSUES:"$'\n'"$OUT"
-# fi
-#
-# TypeScript:
-# if [[ "$EXT" =~ ^(ts|tsx)$ ]]; then
-#   OUT=$(npx eslint "$FILE" 2>&1) || say "ESLINT ISSUES:"$'\n'"$OUT"
-# fi
-
-# ── 3. Architecture boundary check ───────────────────────────────────────────
-{{ARCH_CHECK_BLOCK}}
-# Python (the core checker parses Python imports only):
-# if [ "$EXT" = "py" ]; then
-#   OUT=$(python3 scripts/check_architecture.py "$FILE" 2>&1) || say "$OUT"
-# fi
-#
-# Other languages: call the language-specific checker the same way, or leave
-# this block empty and say in the handoff that boundaries are not checked at
-# write time. Never wire a checker that cannot read the language.
-
-# ── 4. Style / golden-principles check ───────────────────────────────────────
-# check_style.py is regex-based and reads every extension in its
-# SOURCE_EXTENSIONS, so this block is the same for every language.
-OUT=$(python3 scripts/check_style.py "$FILE" 2>&1) || say "$OUT"
-
-if [ -n "$REPORT" ]; then
-  {
-    echo "POISE POST-WRITE CHECKS — ${FILE#"$PROJECT_DIR"/}"
-    echo
-    printf '%s' "$REPORT"
-    echo "Fix these before writing more code. Each violation names its REMEDIATION."
-  } >&2
-  exit 2
-fi
-
-exit 0
+python3 "${CLAUDE_PROJECT_DIR:-$PWD}/scripts/post_edit.py" --hook

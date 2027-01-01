@@ -40,7 +40,7 @@ Each layer may import from the layers to its left, never from one to its right.
 
 Cross-cutting (any layer may import): `{{CROSS_CUTTING_LIST}}`
 
-Violations are caught by `{{CHECK_ARCH_CMD}}` and the post-write hook.
+Violations are caught by `make check-arch` and the post-edit hook.
 **Error messages include remediation instructions — read and follow them.**
 
 ---
@@ -48,20 +48,13 @@ Violations are caught by `{{CHECK_ARCH_CMD}}` and the post-write hook.
 ## Non-negotiable rules
 
 {{NON_NEGOTIABLE_RULES}}
-<!-- One bullet per RESTRICTED_PACKAGE and FORBIDDEN_PACKAGE. Examples:
-- No {{RESTRICTED_PACKAGE}} imports outside `{{ALLOWED_LAYER}}/`
-- No {{FORBIDDEN_PACKAGE}} anywhere in this repo — use {{ALTERNATIVE}} instead
--->
 
-### Style invariants (enforced by `{{CHECK_STYLE_CMD}}`)
+### Style invariants (enforced by `make check-style`)
 
 {{STYLE_INVARIANTS_RULES}}
-<!-- One bullet per enabled invariant. Examples:
-- Files must stay under {{MAX_FILE_LINES}} lines — split along clear seams
-- No bare `print()` / `console.log` — use {{LOGGER_HINT}}
-- {{NAMING_RULE_SUMMARY}} (see docs/conventions.md#naming)
-- {{COMPONENT_RULE_SUMMARY}} (see docs/conventions.md#components)
--->
+
+Every rule above is data in `poise.json`. To change a rule, edit it there and
+record why in `docs/decisions/`; never edit a linter to make a violation pass.
 
 ---
 
@@ -69,10 +62,9 @@ Violations are caught by `{{CHECK_ARCH_CMD}}` and the post-write hook.
 
 ```bash
 {{EXISTING_COMMANDS}}
-{{CHECK_ARCH_CMD}}    # boundary linter — violations include remediation instructions
-{{CHECK_STYLE_CMD}}   # golden-principle linter (size, logging, naming, components)
-{{GC_CMD}}            # garbage collection: scan docs/code for drift
-{{PLAN_CMD}}          # create a new execution plan
+make check            # boundary + style linters; violations include remediation
+make gc               # scan docs/code for drift
+make plan name=<slug> # create a new execution plan
 ```
 
 ---
@@ -91,7 +83,7 @@ Code's plan mode, the `ExitPlanMode` hook writes it to
 commit, with its log entry and index line, so tick the last box before you
 commit. If you tick it after the last commit, the agent's end-of-turn hook asks
 you to commit it. The
-`{{PLAN_CMD}}` command is a manual fallback for agents without plan mode.
+`make plan name=<slug>` command is a manual fallback for agents without plan mode.
 
 `docs/` is an OKF knowledge bundle: each doc starts with YAML frontmatter
 (`type`, `title`, `description`, `tags`, `generated`). Pick tags per doc from its

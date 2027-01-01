@@ -2,105 +2,60 @@
 """
 Style / golden-principles linter for {{REPO_NAME}}.
 
-Enforces four invariants alongside the architecture boundary check:
-  1. File-size ceiling      — no single file over MAX_FILE_LINES.
-  2. Structured logging     — banned bare logging calls, use LOGGER_HINT.
-  3. Naming conventions     — (glob, regex, hint) per rule.
-  4. Component structure    — (glob, required pattern, hint) per rule.
+The rules are data, in the `style` section of poise.json:
+  1. max_file_lines     no source file over this many lines
+  2. banned_logging     bare logging calls ({"pattern", "label"}); logger_hint
+                        says what to use instead
+  3. naming_rules       {"glob", "symbol_regex", "check", "hint"}
+  4. component_rules    {"glob", "required", "hint"}
 
-Every violation prints a REMEDIATION instruction designed to be read by
-both humans and coding agents. The agent self-corrects in the same
-context-window turn without consulting a human.
+Regex-based, so it reads every extension in `source_extensions`. Every
+violation prints a REMEDIATION instruction for people and coding agents.
 
 Usage:
-    python scripts/check_style.py              # check all files
-    python scripts/check_style.py path/to/file.{{FILE_EXTENSION}}
+    python3 scripts/check_style.py              # check the whole repo
+    python3 scripts/check_style.py path/to/file
 """
 
+from __future__ import annotations
+
+import fnmatch
 import re
 import sys
 from pathlib import Path
 
-# 1. File size ────────────────────────────────────────────────────────────────
-MAX_FILE_LINES: int = {{MAX_FILE_LINES}}   # e.g. 400
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _config  # noqa: E402
+import _source  # noqa: E402
 
-# 2. Logging ──────────────────────────────────────────────────────────────────
-# Regex patterns matched per-line. Generator fills per LANGUAGE.
-BANNED_LOGGING_CALLS: list[tuple[str, str]] = [
-    {{BANNED_LOGGING_CALLS_LIST}}
-    # Format: (regex, what-was-banned). Examples:
-    #   (r"\bprint\s*\(",        "print()"),
-    #   (r"\bconsole\.log\s*\(", "console.log()"),
-    #   (r"\bfmt\.Println\s*\(", "fmt.Println()"),
-]
-LOGGER_HINT: str = "{{LOGGER_HINT}}"
-# Examples:
-#   "use logging.getLogger(__name__).info(...) with structured fields"
-#   "use the shared logger from utils/logger.ts, never console.log"
+STYLE: dict = _config.load()["style"]
+MAX_FILE_LINES: int = int(STYLE["max_file_lines"])
+SOURCE_EXTENSIONS: set[str] = set(STYLE["source_extensions"])
+BANNED_LOGGING: list[dict] = STYLE["banned_logging"]
+LOGGER_HINT: str = STYLE["logger_hint"]
+NAMING_RULES: list[dict] = STYLE["naming_rules"]
+COMPONENT_RULES: list[dict] = STYLE["component_rules"]
 
-# 3. Naming ───────────────────────────────────────────────────────────────────
-# Glob-scoped regex checks on filenames + symbol names. Empty list disables.
-NAMING_RULES: list[dict] = [
-    {{NAMING_RULES_LIST}}
-    # Format:
-    # {
-    #     "glob": "schemas/**/*.py",
-    #     "symbol_regex": r"^[A-Z][A-Za-z0-9]*Schema$",
-    #     "check": "class",   # "class" | "function" | "filename"
-    #     "hint": "Pydantic schema classes must end with `Schema`. "
-    #             "See docs/conventions.md#naming.",
-    # },
-]
-
-# 4. Component structure ──────────────────────────────────────────────────────
-# Glob-scoped required-pattern checks. Empty list disables.
-COMPONENT_RULES: list[dict] = [
-    {{COMPONENT_RULES_LIST}}
-    # Format:
-    # {
-    #     "glob": "api/routers/*.py",
-    #     "required": r"router\s*=\s*APIRouter\(",
-    #     "hint": "Router modules must define a top-level `router = APIRouter(...)`. "
-    #             "See docs/conventions.md#routers.",
-    # },
-]
-
-SKIP_DIRS: set[str] = {
-    ".venv", "__pycache__", ".git", "tests", "scripts", "migrations",
-    "node_modules", "dist", "build", ".worktrees",
+# How each language declares a class or a function, for naming rules.
+DECLARATIONS = {
+    "class": r"^\s*(?:export\s+)?(?:abstract\s+)?(?:pub\s+)?(?:class|struct|interface|trait|type)\s+([A-Za-z_]\w*)",
+    "function": r"^\s*(?:export\s+)?(?:async\s+)?(?:pub\s+)?(?:def|function|func|fn)\s+([A-Za-z_]\w*)",
 }
-
-SOURCE_EXTENSIONS: set[str] = {{{SOURCE_EXTENSIONS_SET}}}
-# e.g. {".py"} for Python, {".ts", ".tsx"} for TypeScript
-
-
-# ── Helpers ──────────────────────────────────────────────────────────────────
-
-REPO_ROOT = Path(__file__).resolve().parent.parent
-
-
-def is_checked(filepath: Path) -> bool:
-    try:
-        parts = filepath.resolve().relative_to(REPO_ROOT).parts
-    except (OSError, ValueError):
-        parts = filepath.parts
-    return filepath.suffix in SOURCE_EXTENSIONS and not any(part in SKIP_DIRS for part in parts)
+COMMENT = {".py": "#", ".rb": "#"}
 
 
 def _glob_match(filepath: Path, glob: str) -> bool:
-    # Match against repo-relative path so "schemas/**/*.py" works.
-    return any(
-        filepath.match(g) or str(filepath).endswith(g.replace("**/", "/"))
-        for g in [glob]
-    )
+    """Match the repo-relative path, so "schemas/**/*.py" works from anywhere."""
+    path = _source.rel(filepath).as_posix()
+    return fnmatch.fnmatch(path, glob) or fnmatch.fnmatch(path, glob.replace("**/", ""))
 
 
-def check_file_size(filepath: Path) -> list[str]:
+def check_file_size(filepath: Path, shown: Path) -> list[str]:
     line_count = sum(1 for _ in filepath.open("rb"))
     if line_count <= MAX_FILE_LINES:
         return []
     return [
-        f"STYLE VIOLATION {filepath}:{line_count}\n"
+        f"STYLE VIOLATION {shown}:{line_count}\n"
         f"  File is {line_count} lines, ceiling is {MAX_FILE_LINES}.\n"
         f"  REMEDIATION: Split this file into smaller modules along a clear seam "
         f"(one type per file, one concern per module). "
@@ -108,92 +63,89 @@ def check_file_size(filepath: Path) -> list[str]:
     ]
 
 
-def check_logging(filepath: Path) -> list[str]:
-    if not BANNED_LOGGING_CALLS:
-        return []
+def check_logging(filepath: Path, shown: Path, text: str) -> list[str]:
     violations: list[str] = []
-    text = filepath.read_text(errors="ignore")
+    marker = COMMENT.get(filepath.suffix, "//")
     for lineno, line in enumerate(text.splitlines(), start=1):
-        # Ignore comments — best-effort, per-language strip is overkill here.
-        stripped = line.split("#", 1)[0] if filepath.suffix == ".py" else line
-        for pattern, label in BANNED_LOGGING_CALLS:
-            if re.search(pattern, stripped):
+        if line.lstrip().startswith(marker):
+            continue  # a call named in a comment is not a call
+        for rule in BANNED_LOGGING:
+            if re.search(rule["pattern"], line):
                 violations.append(
-                    f"STYLE VIOLATION {filepath}:{lineno}\n"
-                    f"  Banned logging call: {label}\n"
+                    f"STYLE VIOLATION {shown}:{lineno}\n"
+                    f"  Banned logging call: {rule['label']}\n"
                     f"  REMEDIATION: {LOGGER_HINT} "
                     f"See docs/conventions.md#structured-logging.\n"
                 )
     return violations
 
 
-def check_naming(filepath: Path) -> list[str]:
-    if not NAMING_RULES:
-        return []
+def check_naming(filepath: Path, shown: Path, text: str) -> list[str]:
     violations: list[str] = []
     for rule in NAMING_RULES:
         if not _glob_match(filepath, rule["glob"]):
             continue
         target = rule.get("check", "class")
         if target == "filename":
-            stem = filepath.stem
-            if not re.match(rule["symbol_regex"], stem):
+            if not re.match(rule["symbol_regex"], filepath.stem):
                 violations.append(
-                    f"STYLE VIOLATION {filepath}:1\n"
-                    f"  Filename '{stem}' does not match {rule['symbol_regex']}.\n"
+                    f"STYLE VIOLATION {shown}:1\n"
+                    f"  Filename '{filepath.stem}' does not match {rule['symbol_regex']}.\n"
                     f"  REMEDIATION: {rule['hint']}\n"
                 )
             continue
-        # class / function name scan via regex (cheap, no AST round-trip):
-        text = filepath.read_text(errors="ignore")
-        kw = "class" if target == "class" else "def"
-        decl_re = re.compile(rf"^\s*{kw}\s+([A-Za-z_][A-Za-z0-9_]*)", re.MULTILINE)
-        for match in decl_re.finditer(text):
+        for match in re.finditer(DECLARATIONS[target], text, re.MULTILINE):
             name = match.group(1)
             if not re.match(rule["symbol_regex"], name):
-                line_no = text[:match.start()].count("\n") + 1
+                line_no = text.count("\n", 0, match.start(1)) + 1
                 violations.append(
-                    f"STYLE VIOLATION {filepath}:{line_no}\n"
-                    f"  {target.capitalize()} '{name}' does not match "
-                    f"{rule['symbol_regex']}.\n"
+                    f"STYLE VIOLATION {shown}:{line_no}\n"
+                    f"  {target.capitalize()} '{name}' does not match {rule['symbol_regex']}.\n"
                     f"  REMEDIATION: {rule['hint']}\n"
                 )
     return violations
 
 
-def check_component(filepath: Path) -> list[str]:
-    if not COMPONENT_RULES:
-        return []
-    violations: list[str] = []
-    text = filepath.read_text(errors="ignore")
-    for rule in COMPONENT_RULES:
-        if not _glob_match(filepath, rule["glob"]):
-            continue
-        if not re.search(rule["required"], text):
-            violations.append(
-                f"STYLE VIOLATION {filepath}:1\n"
-                f"  Required pattern missing in component file.\n"
-                f"  REMEDIATION: {rule['hint']}\n"
-            )
-    return violations
+def check_component(filepath: Path, shown: Path, text: str) -> list[str]:
+    return [
+        f"STYLE VIOLATION {shown}:1\n"
+        f"  Required pattern missing in component file.\n"
+        f"  REMEDIATION: {rule['hint']}\n"
+        for rule in COMPONENT_RULES
+        if _glob_match(filepath, rule["glob"]) and not re.search(rule["required"], text)
+    ]
 
 
 def check_file(filepath: Path) -> list[str]:
-    violations: list[str] = []
-    violations.extend(check_file_size(filepath))
-    violations.extend(check_logging(filepath))
-    violations.extend(check_naming(filepath))
-    violations.extend(check_component(filepath))
-    return violations
+    shown = _source.rel(filepath)
+    try:
+        text = filepath.read_text(errors="ignore")
+    except OSError:
+        return []
+    return [
+        *check_file_size(filepath, shown),
+        *check_logging(filepath, shown, text),
+        *check_naming(filepath, shown, text),
+        *check_component(filepath, shown, text),
+    ]
+
+
+def is_checked(filepath: Path) -> bool:
+    return _source.is_checked(filepath, SOURCE_EXTENSIONS)
+
+
+def source_files() -> list[Path]:
+    return _source.walk(SOURCE_EXTENSIONS)
 
 
 def main() -> int:
-    # SKIP_DIRS applies to named files too, so a test file passed by a hook or by
-    # lefthook's {staged_files} is treated the same as in a full scan.
-    if len(sys.argv) > 1:
-        files = [Path(f) for f in sys.argv[1:] if is_checked(Path(f))]
-    else:
-        files = [f for f in Path(".").rglob("*") if is_checked(f)]
+    if _config.problem():
+        print(_config.problem())
+        return 1
+    # Tests and vendored code are skipped for named files too, so a file passed
+    # by a hook or by lefthook's {staged_files} is treated as in a full scan.
+    named = [Path(arg) for arg in sys.argv[1:]]
+    files = [f for f in named if is_checked(f)] if named else source_files()
 
     all_violations: list[str] = []
     for f in sorted(files):
@@ -209,7 +161,7 @@ def main() -> int:
         print(
             "\nEach violation includes a REMEDIATION instruction.\n"
             "Fix the code. Do not add exceptions to this linter.\n"
-            "If a rule is wrong, open a discussion in docs/decisions/."
+            "If a rule is wrong, change it in poise.json and record why in docs/decisions/."
         )
         return 1
 

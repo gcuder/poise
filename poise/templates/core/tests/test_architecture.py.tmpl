@@ -1,139 +1,38 @@
 """
-Structural architecture tests for {{REPO_NAME}}.
+Structural tests for {{REPO_NAME}}.
 
-These tests enforce the layer model in CI — they test the structure of
-the codebase itself, not business logic.
-
-Layer model: {{LAYER_MODEL_INLINE}}
+These pin the architecture in CI alongside the linters. They test structure,
+not business logic, and read every rule from poise.json through the linters
+in scripts/, so a rule is never written down twice.
 
 Failures include remediation instructions for self-correction.
 """
 
-import subprocess
 import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
-# One rule set: the tests read the layer model, the skip list and the import
-# parser from the linter, so the two can never disagree.
 import check_architecture as arch  # noqa: E402
 import gc_static  # noqa: E402
 
 
-def app_files() -> list[Path]:
-    return [f for f in REPO_ROOT.rglob("*.py") if arch.is_checked(f)]
-
-
-layer_of = arch.layer_of
-
-
-def imports_in(filepath: Path) -> list[tuple[str, int]]:
-    """(dotted name, line) for every absolute import in the file."""
-    return [(dotted, lineno) for dotted, lineno, level in arch.collect_imports(filepath) if not level]
-
-
-def imports_package(dotted: str, package: str) -> bool:
-    """True when `dotted` is `package` or one of its submodules."""
-    return dotted == package or dotted.startswith(package + ".")
-
-
-# ── Layer boundary ─────────────────────────────────────────────────────────
-
-
-def test_no_later_layer_imports():
-    """A layer may import from any layer before it, never from one after it."""
-    violations: list[str] = []
-    for filepath in app_files():
-        file_layer = layer_of(filepath)
-        if file_layer is None:
-            continue
-        file_idx = arch.LAYERS.index(file_layer)
-        for dotted, lineno, level in arch.collect_imports(filepath):
-            module = arch.imported_module(dotted, level, filepath)
-            if module is None or module in arch.CROSS_CUTTING:
-                continue
-            if arch.LAYERS.index(module) > file_idx:
-                violations.append(
-                    f"\n  {filepath.relative_to(REPO_ROOT)}:{lineno}\n"
-                    f"    '{file_layer}/' → '{module}/' (a later layer)\n"
-                    f"    Fix: move the shared behaviour into an earlier layer.\n"
-                    f"    See docs/architecture.md#layer-model."
-                )
+def test_no_boundary_violations():
+    """Layer order, restricted packages and forbidden packages all hold."""
+    violations = [v for path in arch.source_files() for v in arch.check_file(path)]
     assert not violations, (
-        f"\n\nLAYER ORDER VIOLATIONS ({len(violations)} found):"
-        + "".join(violations)
+        f"\n\nBOUNDARY VIOLATIONS ({len(violations)} found):\n\n"
+        + "\n".join(violations)
+        + "\nFix each import as its REMEDIATION line says. "
+        "If a rule is wrong, change it in poise.json and record why in docs/decisions/."
     )
 
 
-# ── Restricted packages ────────────────────────────────────────────────────
-# The generating agent writes one test per RESTRICTED_PACKAGE using this pattern:
-#
-# def test_{{PACKAGE_SLUG}}_only_in_{{LAYER}}():
-#     """{{PACKAGE}} must only be imported inside {{LAYER}}/."""
-#     violations = []
-#     for filepath in app_files():
-#         if layer_of(filepath) == "{{LAYER}}":
-#             continue
-#         for dotted, lineno in imports_in(filepath):
-#             if imports_package(dotted, "{{PACKAGE}}"):
-#                 violations.append(f"  {filepath.relative_to(REPO_ROOT)}:{lineno}")
-#     assert not violations, (
-#         "\n\nBOUNDARY VIOLATION: {{PACKAGE}} outside {{LAYER}}/\n"
-#         + "\n".join(violations)
-#         + "\n\n  REMEDIATION: {{REMEDIATION_MESSAGE}}"
-#     )
-
-{{RESTRICTED_PACKAGE_TESTS}}
-
-
-# ── Forbidden packages ─────────────────────────────────────────────────────
-# The generating agent writes one test per FORBIDDEN_PACKAGE using this pattern:
-#
-# def test_no_{{PACKAGE_SLUG}}():
-#     """{{PACKAGE}} must not appear anywhere in this repo."""
-#     violations = []
-#     for filepath in app_files():
-#         for dotted, lineno in imports_in(filepath):
-#             if imports_package(dotted, "{{PACKAGE}}"):
-#                 violations.append(f"  {filepath.relative_to(REPO_ROOT)}:{lineno}")
-#     assert not violations, (
-#         "\n\nFORBIDDEN: {{PACKAGE}}\n" + "\n".join(violations)
-#         + "\n\n  REMEDIATION: {{FORBIDDEN_REASON_AND_ALTERNATIVE}}"
-#     )
-
-{{FORBIDDEN_PACKAGE_TESTS}}
-
-
-# ── Linter script ──────────────────────────────────────────────────────────
-
-
-def test_check_architecture_passes():
-    """check_architecture.py must exit 0 on the current codebase."""
-    result = subprocess.run(
-        [sys.executable, "scripts/check_architecture.py"],
-        capture_output=True, text=True, cwd=REPO_ROOT,
-    )
-    assert result.returncode == 0, (
-        "\n\nARCHITECTURE LINTER FAILED:\n"
-        + result.stdout + result.stderr
-        + "\n\nFix all violations before merging."
-    )
-
-
-# ── Docs cross-links ───────────────────────────────────────────────────────
-
-
-def test_docs_links_exist():
-    """Markdown links in docs/ must point to files that exist.
-
-    Uses the gc sweep's link check, so code samples and OKF bundle-absolute
-    links (`/architecture.md`) are read the same way in both places.
-    """
+def test_docs_links_resolve():
+    """Relative links in AGENTS.md and docs/ point at files that exist."""
     broken = gc_static.check_broken_links()
     assert not broken, (
         "\n\nBROKEN DOC LINKS:\n" + "\n".join(f"  {b}" for b in broken)
-        + "\n\n  REMEDIATION: Update the link or create the missing file."
-        "\n  Stale docs are bugs. See docs/workflows.md."
+        + "\n\n  REMEDIATION: fix or remove each link; run `make docs-index` after renames."
     )
