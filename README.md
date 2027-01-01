@@ -11,6 +11,10 @@
 
 AI coding agents write code fast, but they arrive in your project knowing none of its rules. **poise sets your repository up so the agent can't miss them.** Run it once: it reads your code, writes the rules down where the agent looks, and adds checks that catch a mistake the moment it is made and say how to fix it.
 
+<img src="assets/demo.gif" width="920" alt="Recording of the same request given to an agent twice, in a small shop project. Without poise, the agent imports a function from the API layer into the database layer, the tests pass, and it offers to fix the import later; this took 10 seconds. With poise, it is handed the layer order, notes in its plan that the database layer may not import from the API layer, moves the function to a shared place and adds a test; this took 45 seconds.">
+
+<sub>Taken from two real Claude Code sessions (Sonnet 5.6) in a small demo project, shortened and sped up. In five runs each way, the layer rule was broken four times without poise and never with it.</sub>
+
 | Without poise | With poise |
 |---|---|
 | You repeat the same rules in every prompt | The agent is handed the rules at the start of every session |
