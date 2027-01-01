@@ -153,7 +153,7 @@ function go(to) {
 }
 const search = () => (here ? go("#/search") : at("find")?.focus());
 const menu = (on) => { document.body.classList.toggle("menu", on); document.querySelector("#menu")?.setAttribute("aria-expanded", String(on)); };
-const mark = () => [icon("layers"), el("b", {}, "Poise")];
+const mark = () => [el("img", { src: "/mark.svg", alt: "", width: 25, height: 25 }), el("b", {}, "Poise")];
 
 /** The line above a page: where it is, and the worktree, or the way back. */
 function drawTop({ title, crumbs, action }) {
