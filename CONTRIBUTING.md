@@ -106,10 +106,24 @@ every time, it belongs in `poise.py`.
 - The version lives in `SKILL.md`'s frontmatter and is read from there by
   `poise.py`. Keep `.claude-plugin/plugin.json` at the same number (a test
   checks this).
-- The install lines in both READMEs download `install.sh` from the tag of
-  that version, and `install.sh` installs that tag (`RELEASE`). A new version
-  needs its number in those three places (a test checks this) and a release
-  tagged with it: until the tag exists, the install lines do not work.
+- `package.json`, `install.sh` (`RELEASE`) and the curl line in the README
+  carry that number too (a test checks this).
+
+## Releasing
+
+The install line, `npx poise-harness@latest`, runs `install.sh` from the npm
+package `poise-harness`, which holds `poise/`, `dashboard/poise_dashboard/`
+and `install.sh` (`files` in `package.json`; a test installs from the packed
+files). People get a new version once it is on npm:
+
+1. Set the version in the places above and merge to `main`.
+2. Publish a GitHub release whose tag is that number, such as `2.3.0`.
+   `.github/workflows/publish.yml` then publishes the package to npm. It
+   refuses a tag that differs from the version, and does nothing when that
+   version is already on npm.
+
+The workflow signs in to npm as a trusted publisher, with no token: the
+package's settings on npmjs.com name this repository and `publish.yml`.
 
 ## Testing
 
@@ -138,7 +152,8 @@ agent would:
 - **Dashboard** — the server in front of a generated repo: access, answers,
   settings, a plan review, and the page's Markdown reader. How it looks is
   checked by hand, in light, dark and at phone width.
-- **Installers** — `make install` and `install.sh`, in temporary directories.
+- **Installers** — `make install`, `install.sh` and the packed npm package, in
+  temporary directories.
 - **slop-guard** — every rule against accepted and rejected snippets (Python
   with `unittest`, the Oxlint plugin with Oxlint's own rule tester), then the
   rules through a generated harness: after an edit, in a full run, in both

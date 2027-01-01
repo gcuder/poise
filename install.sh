@@ -1,11 +1,16 @@
 #!/bin/sh
 # poise installer — no clone needed.
 #
+#   npx poise-harness@latest
+#
+# runs this file from the npm package of the newest release, and downloads nothing more.
+# Without Node.js, download this file from the tag of a release and run it:
+#
 #   curl -fsSLO https://raw.githubusercontent.com/gcuder/poise/2.3.0/install.sh
 #   sh install.sh
 #
-# It installs the release it was downloaded from (RELEASE below), never a moving branch,
-# unless you name one with POISE_REF.
+# It then installs the release it was downloaded from (RELEASE below), never a moving
+# branch, unless you name one with POISE_REF.
 #
 # Installs the `poise` command (~/.local/bin/poise, its files in ~/.local/share/poise)
 # and copies the poise skill into each agent's skills directory:
@@ -13,11 +18,11 @@
 #   $CODEX_HOME/skills/poise                Codex   (default ~/.codex)
 #   $PI_CODING_AGENT_DIR/skills/poise       Pi      (default ~/.pi/agent)
 #
-# Run a newer release's install.sh to update. Nothing but those `poise` files is replaced. If ~/.local/bin
+# Run the npx line again to update. Nothing but those `poise` files is replaced. If ~/.local/bin
 # is not on your PATH, one line in your shell's profile adds it.
 #
 #   POISE_REF=main sh install.sh           install another tag, or a branch (default: RELEASE)
-#   POISE_SRC=/path/to/checkout sh install.sh   install from a local checkout
+#   POISE_SRC=/path/to/checkout sh install.sh   install from a local checkout (npx does this)
 #   POISE_NO_PROFILE=1 sh install.sh        leave the shell's profile alone
 #   sh install.sh --command                 only the command, without the skill
 #   sh install.sh --uninstall               remove the command and the three directories
