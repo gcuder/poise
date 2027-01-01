@@ -48,7 +48,8 @@ CODEX_BEGIN, CODEX_END = "# >>> poise hooks >>>", "# <<< poise hooks <<<"
 CODEX_OWNED = re.compile(r"\.codex/hooks/(session_start|user_prompt_submit|stop_nudge|pre_bash|pre_edit|post_edit)\.sh")
 CLAUDE_OWNED = re.compile(r"\.claude/hooks/[a-z_]+\.sh")
 # Generated only while `plan_gate.review` is on, and removed when it is switched off.
-REVIEW_FILES = ("scripts/_review.py", "scripts/plan_review.py", "scripts/plan_review.html", "scripts/plan_visual.md",
+REVIEW_FILES = ("scripts/_review.py", "scripts/plan_review.py", "scripts/plan_review.html", "scripts/plan_fonts.css",
+                "scripts/plan_visual.md",
                 ".claude/hooks/plan_review.sh")
 REVIEW_TOOL = "review_plan"
 # Agents may start in a subdirectory, so the server is found through Git.

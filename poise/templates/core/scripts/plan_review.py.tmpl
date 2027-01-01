@@ -154,6 +154,7 @@ class _Handler(BaseHTTPRequestHandler):
             policy = (f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; connect-src 'self'; "
                       "img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
             html = (HERE / "plan_review.html").read_text(encoding="utf-8").replace("__NONCE__", nonce)
+            html = html.replace("__FONTS__", (HERE / "plan_fonts.css").read_text(encoding="utf-8"))
             self._send(200, html.encode(), "text/html; charset=utf-8", {"Content-Security-Policy": policy})
         elif url.path == "/api/review":
             self.page.seen = time.monotonic()

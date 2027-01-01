@@ -18,17 +18,13 @@ const missing = (path) => assert.rejects(access(path), path);
 
 const figure = (extra = '', api = 'Orders API') => `<style>.flow { display: grid; } @media (prefers-reduced-motion: reduce) { * { animation: none } }</style>
 <div class="flow"><div data-part="${api}">api</div><svg viewBox="0 0 9 9"><g data-part="Query"><path d="M0 0h9"/></g></svg><div data-part="Search service">search</div></div>${extra}`;
-const planText = ({ title = 'Add search', approach = 'Use the database.', visual = figure(), look = '--accent: #0b6e4f;', steps = '- [ ] one\n  - files: `a`\n- [ ] two\n', log = '' } = {}) => `---
+const planText = ({ title = 'Add search', approach = 'Use the database.', visual = figure(), steps = '- [ ] one\n  - files: `a`\n- [ ] two\n', log = '' } = {}) => `---
 type: Exec Plan
 title: ${title}
 tags: [search]
 ---
 
 # ${title}
-
-\`\`\`poise-theme
-${look}
-\`\`\`
 
 ## Summary
 
@@ -195,7 +191,6 @@ test('a plan is revised until the user approves it, and only then does the gate 
   assert.deepEqual(blocks(now, 'approach').map((b) => [b.kind, b.changed]), [['text', true], ['figure', true]]);
   assert.deepEqual(blocks(now, 'summary').map((b) => [b.kind, b.changed]), [['text', false], ['figure', false]]);
   assert.equal(blocks(now, 'approach')[1].html, figure('', 'Orders endpoint'));
-  assert.deepEqual(now.theme, { accent: '#0b6e4f' });
   const earlier = (await page.call('/api/review?revision=1')).json();
   assert.deepEqual([earlier.shown, earlier.revision, blocks(earlier, 'approach')[1].html], [1, 2, figure()]);
   await page.decide('approved');
@@ -379,6 +374,7 @@ test('figures are static pages: what cannot be shown is refused with the fix, be
   const a = agent(w);
   for (const [extra, expected] of [
     ['<script>alert(1)</script>', /<script> is not allowed/],
+    ['<b>a</b> → <i>→</i>', /→ is a typed arrow; draw it/],
     ['<iframe src="https://evil.example"></iframe>', /<iframe> is not allowed/],
     ['<img src=x onerror=alert(1)>', /onerror= on <img>: scripts do not run/],
     ['<a href="javascript:alert(1)">x</a>', /href='javascript:alert\(1\)': nothing is loaded from outside/],
@@ -400,9 +396,10 @@ test('figures are static pages: what cannot be shown is refused with the fix, be
   assert.match((await a.review({ path: 'add-search' })).next, /Summary has no ```poise-figure block: draw it.*scripts\/plan_visual\.md/);
   await w.put('docs/exec-plans/active/add-search.md', planText({ approach: 'word '.repeat(170) }));
   assert.match((await a.review({ path: 'add-search' })).next, /hold 175 words of text, and the limit is 160: draw what can be drawn/);
-  for (const [look, expected] of [['--paper: url(https://evil.example)', /must be a plain colour/], ['--accent: red} body{display:none', /must be a plain colour/], ['--shadow: red;', /--shadow is not part of poise-theme/]]) {
-    await w.put('docs/exec-plans/active/add-search.md', planText({ look }));
-    assert.match((await a.review({ path: 'add-search' })).next, expected);
+  // Colours come from the page, so that a figure also works in dark mode.
+  for (const [css, colour] of [['<style>.a { color: #FFF }</style>', '#FFF'], ['<p style="background:rgb(1 2 3)">x</p>', 'rgb\\('], ['<svg><rect fill="white"/></svg>', 'white']]) {
+    await w.put('docs/exec-plans/active/add-search.md', planText({ visual: figure(css) }));
+    assert.match((await a.review({ path: 'add-search' })).next, new RegExp(`figure 2: ${colour} is a fixed colour and breaks in dark mode`));
   }
   await w.put('docs/exec-plans/active/add-search.md', '# Add search\n\n## Summary\n\nx\n\n- [ ] one\n\n' + planText().match(/```poise-figure[\s\S]*?\n```\n/)[0].repeat(2));
   assert.match((await a.review({ path: 'add-search' })).next, /missing: Approach, Decisions, Steps, Verification/);
@@ -412,7 +409,7 @@ test('figures are static pages: what cannot be shown is refused with the fix, be
   assert.deepEqual(await w.links(), []); // nothing was opened for a person
 
   // What a designed page needs is allowed, and the plan's text stays text.
-  const fine = '<style>.a { background: url(data:image/png;base64,AA); width: 50vw }</style><svg><use href="#a"/><animateMotion dur="2s"/></svg><input type="radio" id="b"><label for="b">After</label><details><summary>More</summary></details>';
+  const fine = '<style>#add:hover .red { fill: var(--green); mask: url(#fade) } .a { background: url(data:image/png;base64,AA); width: 50vw }</style><svg><use href="#a"/><animateMotion dur="2s"/></svg><input type="radio" id="b"><label for="b">After</label><details><summary>More</summary></details>';
   await w.put('docs/exec-plans/active/add-search.md', planText({ approach: '<img src=x onerror=alert(1)>', visual: figure(fine),
     steps: '- [ ] one\n\n## Changes\n\n- `poise.json`, `app/new.py`: turn it on\n- `scripts/_review.py` — removed\n- Nothing else\n' }));
   const result = a.review({ path: 'add-search' });
@@ -577,7 +574,7 @@ test('off by default: nothing of it is generated; on and off again leaves the re
   assert.deepEqual(await snapshot(), on);
 
   await configure(root, (c) => { c.plan_gate.review = false; });
-  assert.match(poiseCli(root, 'upgrade').stdout, /removed \(5\):/);
+  assert.match(poiseCli(root, 'upgrade').stdout, /removed \(6\):/);
   for (const path of own) await missing(join(root, path));
   const after = await snapshot();
   assert.deepEqual(JSON.parse(after['.mcp.json']), mine);
