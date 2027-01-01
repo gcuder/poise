@@ -465,7 +465,7 @@ test('Claude Code plan mode: ExitPlanMode is answered from the browser, and the 
   await second.page.decide('approved');
   const allowed = (await second.done).out;
   assert.deepEqual([allowed.permissionDecision, allowed.updatedInput], ['allow', input(revised).tool_input]);
-  assert.match(allowed.additionalContext, /approved\. Approved\. Implement docs\/exec-plans\/active\/add-search\.md now/);
+  assert.match(allowed.additionalContext, /approved\. Approved\. Implement docs\/exec-plans\/active\/add-search\.md now[\s\S]*add-search\.md already holds the approved text/);
   // ExitPlanMode then runs, and the PostToolUse hook saves the same plan over the reviewed one.
   const capture = (plan) => JSON.parse(w.python('capture_plan.py', ['--hook-json'], { tool_response: { plan } }).stdout).hookSpecificOutput.additionalContext;
   assert.match(capture(revised), /active plan: docs\/exec-plans\/active\/add-search\.md\n\[poise\] Review: approved\./);
