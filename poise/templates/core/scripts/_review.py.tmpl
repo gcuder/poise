@@ -1,0 +1,677 @@
+#!/usr/bin/env python3
+"""
+Plan review state for {{REPO_NAME}}. Present only while `plan_gate.review` is on.
+
+What a review is, without any browser or agent protocol (plan_review.py has
+those): which revision of a plan is under review, what the reviewer said, and
+whether the plan on disk is still the one that was approved.
+
+  Approval   `review:` in the plan's frontmatter, so it is committed with the
+             plan. It holds a digest of the plan's body, diagrams included.
+             Ticking steps and adding to the Decision log do not change the
+             digest; any other edit does, and the plan needs a new review.
+  Session    .poise/reviews/<plan>/ (gitignored): state.json, one file per
+             submitted revision, and a lock held by the agent session that
+             owns the review. Nothing is lost when that session dies.
+
+Diagrams are data, in a fenced `poise-visual` JSON block inside the plan. They
+are validated and laid out here, so the same plan always draws the same way.
+
+This enforces a workflow. It is not a security boundary: a process with write
+access to the repo can forge an approval.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import difflib
+import hashlib
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+try:
+    import fcntl
+except ImportError:  # no flock on Windows: reviews work, without the one-session rule
+    fcntl = None
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _okf  # noqa: E402
+import _plans  # noqa: E402
+
+KINDS = ("architecture", "data_flow", "dependencies")
+CHANGES = ("added", "changed", "removed")
+MAX_DIAGRAMS, MAX_NODES, MAX_EDGES = 6, 40, 80
+ID = re.compile(r"^[\w.-]{1,40}$")
+FENCE = re.compile(r"^(`{3,}|~{3,})\s*([\w-]*)")
+
+VISUAL_HELP = (
+    "Add one to three diagrams where they help the reader (architecture, data flow, component "
+    "dependencies) as fenced ```poise-visual blocks under a `## Diagrams` heading. Each block is JSON: "
+    '{"diagrams": [{"id": "arch", "title": "Search path", "kind": "architecture", '
+    '"nodes": [{"id": "api", "label": "Search API", "detail": "one or two sentences", '
+    '"files": ["app/api/search.py"], "change": "added"}], '
+    '"edges": [{"from": "api", "to": "db", "label": "reads", "change": "added"}]}]}. '
+    "`kind` is architecture, data_flow or dependencies. `change` (added, changed or removed) marks what the "
+    "plan alters and draws the before/after view; leave it out for what stays. At most "
+    f"{MAX_NODES} nodes per diagram. Do not repeat steps or decisions there."
+)
+
+
+class Invalid(Exception):
+    """The plan cannot be reviewed as it is; the message says what to fix."""
+
+
+class Conflict(Exception):
+    """The plan or the review moved on since the reviewer's page loaded."""
+
+
+# ── what was approved ────────────────────────────────────────────────────────
+
+def _body(text: str) -> str:
+    try:
+        return _okf.split(text)[1]
+    except ValueError as error:
+        raise Invalid(f"the plan's frontmatter cannot be read: {error}") from error
+
+
+def digest(text: str) -> str:
+    """Identity of a plan's design: the body without progress and decision log.
+    A diagram counts wherever it stands, because the page shows all of them."""
+    kept: list[str] = []
+    in_log = False
+    fence = ""
+    drawing = False
+    for line in _body(text).splitlines():
+        mark = FENCE.match(line)
+        if mark and not fence:
+            fence, drawing = mark.group(1), mark.group(2) == "poise-visual"
+        elif fence and line.strip().startswith(fence) and not line.strip().strip(fence[0]):
+            fence = ""
+        elif not fence and (heading := _plans.SECTION_RE.match(line)):
+            in_log = heading.group(1).lower() == "decision log"
+        if in_log and not (fence and drawing):
+            continue
+        if not fence and _plans.CHECKED_RE.match(line):
+            line = "- [ ]" + line[5:]
+        kept.append(line.rstrip())
+    return "sha256:" + hashlib.sha256("\n".join(kept).strip().encode()).hexdigest()
+
+
+def approval(path: Path) -> str:
+    """`approved`, `changed` (approved once, edited since) or `none`."""
+    try:
+        text = path.read_text(errors="ignore")
+        meta = _okf.split(text)[0] or {}
+        recorded = meta.get("review")
+        if not isinstance(recorded, dict) or recorded.get("status") != "approved":
+            return "none"
+        return "approved" if recorded.get("digest") == digest(text) else "changed"
+    except (OSError, ValueError, Invalid):
+        return "none"
+
+
+def describe(path: Path) -> str:
+    """One phrase on where a plan stands, for briefs, nudges and the gate."""
+    found = approval(path)
+    if found == "approved":
+        return "approved"
+    call = f"call the `review_plan` tool with path {_plans._rel(path)}"
+    state = load(path.stem)
+    try:
+        current = state.get("digest") == digest(path.read_text(errors="ignore"))
+    except (OSError, Invalid):
+        current = False
+    if current and state.get("status") == "pending":
+        return f"NOT approved, still open in the browser; {call} to wait for the decision"
+    if current and state.get("status") == "changes_requested":
+        return f"NOT approved, the reviewer asked for changes; {call} to read them, revise, then call it again"
+    if current and state.get("status") == "cancelled":
+        return "NOT approved, the reviewer cancelled it; ask the user how to continue"
+    if found == "changed" or state.get("status") == "approved":
+        return f"NOT approved, the plan changed after approval; {call}"
+    return f"NOT approved; {call} before editing source files"
+
+
+# ── review state on disk ─────────────────────────────────────────────────────
+
+def review_dir(slug: str) -> Path:
+    return _plans.project_dir() / ".poise" / "reviews" / slug
+
+
+def load(slug: str) -> dict:
+    try:
+        state = json.loads((review_dir(slug) / "state.json").read_text())
+    except (OSError, ValueError):
+        return {}
+    return state if isinstance(state, dict) else {}
+
+
+def _save(slug: str, state: dict) -> None:
+    target = review_dir(slug) / "state.json"
+    scratch = target.with_name(f"state.{os.getpid()}.tmp")
+    scratch.write_text(json.dumps(state, indent=2, ensure_ascii=False))
+    os.replace(scratch, target)
+
+
+@contextlib.contextmanager
+def _locked(slug: str):
+    """One writer at a time: an agent's session and `make review` may both be open."""
+    directory = review_dir(slug)
+    directory.mkdir(parents=True, exist_ok=True)
+    with open(directory / "write.lock", "w") as handle:
+        if fcntl:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
+class Owner:
+    """The reviews this process owns. The lock goes when the process does, so a
+    crashed session never blocks the next one."""
+
+    def __init__(self) -> None:
+        self._held: dict[str, object] = {}
+
+    def claim(self, slug: str) -> bool:
+        if slug in self._held or fcntl is None:
+            return True
+        directory = review_dir(slug)
+        directory.mkdir(parents=True, exist_ok=True)
+        handle = open(directory / "owner.lock", "w")
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            handle.close()
+            return False
+        self._held[slug] = handle
+        return True
+
+    def release(self, slug: str) -> None:
+        handle = self._held.pop(slug, None)
+        if handle is not None:
+            handle.close()
+
+
+def plan_path(name: str) -> Path:
+    """The active plan an agent or person names, by path, file name or slug."""
+    active = _plans.active_dir().resolve()
+    given = Path(name)
+    options = [given] if given.is_absolute() else [_plans.project_dir() / given, active / given, active / f"{name}.md"]
+    for option in options:
+        path = option.resolve()
+        if path.parent == active and path.suffix == ".md" and path.is_file() and path.name not in _okf.RESERVED:
+            return path
+    raise Invalid(f"no plan at {name}. Write it to docs/exec-plans/active/<slug>.md first.")
+
+
+def submit(path: Path) -> dict:
+    """Put the plan as it is on disk under review and return the review's state.
+
+    The same content twice is the same revision: the call is then a status
+    check, and it returns a decision already made.
+    """
+    try:
+        text = path.read_text()
+    except (OSError, UnicodeDecodeError) as error:
+        raise Invalid(f"cannot read {path.name}: {error}") from error
+    now = digest(text)
+    visuals(text)  # raises Invalid, before anything is opened for a person
+    missing = _plans.missing_sections(_body(text))
+    if missing:
+        raise Invalid(f"the plan is missing: {', '.join(missing)}. Fill them in from docs/exec-plans/template.md.")
+    slug = path.stem
+    with _locked(slug):
+        state = load(slug)
+        if approval(path) == "approved":
+            return {**state, "status": "approved", "digest": now}
+        same = state.get("digest") == now
+        # A cancelled review the agent was told about opens again when it is submitted
+        # again. An approval missing from the file (reverted by hand) needs a new one.
+        again = state.get("status") == "approved" or (state.get("status") == "cancelled" and state.get("delivered"))
+        if same and not again:
+            return state
+        drafts = state.get("drafts") if state.get("status") == "pending" else None
+        revision = int(state.get("revision") or 0) + (0 if same else 1)
+        state = {
+            "plan": _plans._rel(path), "revision": revision, "digest": now, "status": "pending",
+            "version": int(state.get("version") or 0) + 1, "submitted_at": _okf.now_iso(),
+            "drafts": drafts or {"comments": [], "general": ""}, "feedback": [], "delivered": False,
+        }
+        (review_dir(slug) / f"r{revision}.md").write_text(text)
+        _save(slug, state)
+        return state
+
+
+def delivered(slug: str) -> None:
+    """The agent has been told the decision."""
+    with _locked(slug):
+        state = load(slug)
+        if state and not state.get("delivered"):
+            _save(slug, {**state, "delivered": True})
+
+
+def _comments(raw: object, known: dict[str, str], earlier: list[dict]) -> list[dict]:
+    """The reviewer's comments, each with the text it points at."""
+    if not isinstance(raw, list) or len(raw) > 500:
+        raise ValueError("comments must be a list")
+    quotes = {str(item.get("target")): str(item.get("quote") or "") for item in earlier if isinstance(item, dict)}
+    out = []
+    for item in raw:
+        target, comment = (str(item.get(key) or "").strip() for key in ("target", "comment"))
+        # A comment may outlive its target when the agent resubmits during a review.
+        if target not in known and target not in quotes:
+            raise ValueError(f"unknown comment target {target[:80]!r}")
+        if comment:
+            out.append({"target": target, "quote": known.get(target) or quotes.get(target, ""), "comment": comment[:5000]})
+    return out
+
+
+def _current(slug: str, seen: str) -> tuple[dict, str]:
+    state = load(slug)
+    if state.get("status") != "pending":
+        raise Conflict("This review is already closed.")
+    if state.get("digest") != seen:
+        raise Conflict("The agent submitted a new revision. Look at it before you decide.")
+    return state, (review_dir(slug) / f"r{state['revision']}.md").read_text()
+
+
+def draft(slug: str, seen: str, comments: object, general: object) -> None:
+    with _locked(slug):
+        state, text = _current(slug, seen)
+        kept = _comments(comments, targets(text), state["drafts"]["comments"])
+        _save(slug, {**state, "drafts": {"comments": kept, "general": str(general or "")[:10000]}})
+
+
+def decide(slug: str, seen: str, decision: str, comments: object, general: object) -> dict:
+    """Record the reviewer's decision. Called only from the review page."""
+    if decision not in ("approved", "changes_requested", "cancelled"):
+        raise ValueError("unknown decision")
+    with _locked(slug):
+        state, text = _current(slug, seen)
+        feedback = _comments(comments, targets(text), state["drafts"]["comments"])
+        if str(general or "").strip():
+            feedback.append({"target": "general", "quote": "", "comment": str(general).strip()[:10000]})
+        if decision == "changes_requested" and not feedback:
+            raise ValueError("Say what should change: add a comment or general feedback.")
+        now = _okf.now_iso()
+        if decision == "approved":
+            _approve(_plans.project_dir() / state["plan"], state, now)
+        state = {**state, "status": decision, "feedback": feedback, "decided_at": now, "delivered": False,
+                 "version": state["version"] + 1, "drafts": {"comments": [], "general": ""}}
+        _save(slug, state)
+        return state
+
+
+def _approve(path: Path, state: dict, now: str) -> None:
+    """Write the approval into the plan, if the plan is still the one on the page."""
+    try:
+        text = path.read_text()
+        if digest(text) != state["digest"]:
+            raise Conflict("The plan file changed after it was submitted. Ask the agent to submit it again.")
+        meta, body = _okf.split(text)
+        by = f"human:{_okf.git_user_email() or 'unknown'}"
+        meta = {"type": "Exec Plan", **(meta or {})}
+        meta["verified"] = [{"by": by, "at": now}]
+        meta["review"] = {"status": "approved", "revision": state["revision"], "digest": state["digest"], "by": by, "at": now}
+        path.write_text(_okf.join(meta, body))
+    except (OSError, ValueError) as error:
+        raise Conflict(f"The approval could not be written to the plan: {error}") from error
+
+
+# ── the plan as data for the page ────────────────────────────────────────────
+
+BULLET = re.compile(r"^(\s*)(?:[-*]|\d+\.)\s+(.*)$")
+STEP = re.compile(r"^- \[([ xX])\]\s*(.*)$")
+
+
+def _slugify(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-") or "section"
+
+
+def _cells(line: str) -> list[str]:
+    return [cell.strip().replace("\\|", "|") for cell in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
+
+
+def outline(text: str) -> list[dict]:
+    """The plan's Markdown as sections of addressable blocks. Diagrams are left out."""
+    lines = _plans.COMMENT_RE.sub("", _body(text)).splitlines()
+    sections: list[dict] = []
+    counts: dict[str, int] = {}
+
+    def number(prefix: str) -> str:
+        counts[prefix] = counts.get(prefix, 0) + 1
+        return f"{prefix}:{counts[prefix]}"
+
+    def section(title: str) -> dict:
+        slug = _slugify(title)
+        taken = {s["slug"] for s in sections}
+        slug = next(s for s in [slug, *(f"{slug}-{n}" for n in range(2, 999))] if s not in taken)
+        sections.append({"id": f"section:{slug}", "slug": slug, "title": title, "blocks": []})
+        return sections[-1]
+
+    current: dict | None = None
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        i += 1
+        heading = _plans.SECTION_RE.match(line)
+        if heading:
+            current = section(heading.group(1))
+            continue
+        if not line.strip() or (current is None and _plans.TITLE_RE.match(line)):
+            continue
+        if current is None:
+            current = section("Introduction")
+        blocks, slug = current["blocks"], current["slug"]
+        fence = FENCE.match(line)
+        if fence:
+            code = []
+            while i < len(lines) and not lines[i].strip().startswith(fence.group(1)):
+                code.append(lines[i])
+                i += 1
+            i += 1
+            if fence.group(2) != "poise-visual":
+                blocks.append({"id": number(slug), "kind": "code", "text": "\n".join(code)})
+            continue
+        if line.startswith("#"):
+            blocks.append({"id": number(slug), "kind": "heading", "text": line.lstrip("#").strip()})
+            continue
+        if line.lstrip().startswith("|"):
+            table = [line]
+            while i < len(lines) and lines[i].lstrip().startswith("|"):
+                table.append(lines[i])
+                i += 1
+            rows = [_cells(row) for row in table]
+            rows = [row for row in rows if not all(re.fullmatch(r":?-+:?", cell) for cell in row)]
+            prefix = "decision" if slug == "decisions" else slug
+            blocks.append({"kind": "table", "header": rows[0] if rows else [],
+                           "rows": [{"id": number(prefix), "cells": row} for row in rows[1:]]})
+            continue
+        step = STEP.match(line)
+        if step:
+            details = []
+            while i < len(lines) and lines[i].startswith((" ", "\t")) and lines[i].strip():
+                details.append(re.sub(r"^\s*[-*]\s+", "", lines[i]).strip())
+                i += 1
+            blocks.append({"id": number("step"), "kind": "step", "done": step.group(1) != " ",
+                           "text": step.group(2), "details": details})
+            continue
+        bullet = BULLET.match(line)
+        if bullet:
+            item = [bullet.group(2)]
+            while i < len(lines) and lines[i].startswith((" ", "\t")) and lines[i].strip() and not BULLET.match(lines[i]):
+                item.append(lines[i].strip())
+                i += 1
+            blocks.append({"id": number(slug), "kind": "item", "level": min(3, len(bullet.group(1)) // 2), "text": " ".join(item)})
+            continue
+        words = [line.strip()]
+        while i < len(lines) and lines[i].strip() and not re.match(r"^(#|\s*\||\s*[-*] |\s*\d+\. |`{3}|~{3})", lines[i]):
+            words.append(lines[i].strip())
+            i += 1
+        blocks.append({"id": number(slug), "kind": "text", "text": " ".join(words)})
+    return sections
+
+
+def _string(value: object, where: str, limit: int, required: bool = False) -> str:
+    if value is None and not required:
+        return ""
+    if not isinstance(value, str) or (required and not value.strip()):
+        raise Invalid(f"{where} must be a {'non-empty ' if required else ''}string.")
+    if len(value) > limit:
+        raise Invalid(f"{where} is longer than {limit} characters.")
+    return value.strip()
+
+
+def _keys(item: object, allowed: set[str], where: str) -> dict:
+    if not isinstance(item, dict):
+        raise Invalid(f"{where} must be an object.")
+    unknown = sorted(set(item) - allowed)
+    if unknown:
+        raise Invalid(f"{where} has unknown key(s) {', '.join(unknown)}. Allowed: {', '.join(sorted(allowed))}.")
+    return item
+
+
+def _change(item: dict, where: str) -> str:
+    change = item.get("change")
+    if change is not None and change not in CHANGES:
+        raise Invalid(f"{where}.change must be one of {', '.join(CHANGES)}, or left out.")
+    return change or ""
+
+
+def _list(value: object, where: str, limit: int, least: int = 0) -> list:
+    if not isinstance(value, list) or not least <= len(value) <= limit:
+        raise Invalid(f"{where} must be a list of {least} to {limit} entries.")
+    return value
+
+
+def visuals(text: str) -> list[dict]:
+    """Every diagram in the plan, validated and laid out. Raises Invalid."""
+    raw: list = []
+    block: list[str] | None = None
+    fence = ""
+    for line in _body(text).splitlines():
+        mark = FENCE.match(line)
+        if block is None and not fence and mark:
+            fence = mark.group(1)
+            block = [] if mark.group(2) == "poise-visual" else None
+        elif fence and line.strip().startswith(fence) and not line.strip().strip(fence[0]):
+            if block is not None:
+                try:
+                    data = json.loads("\n".join(block))
+                except ValueError as error:
+                    raise Invalid(f"a poise-visual block is not valid JSON: {error}") from error
+                raw += _list(_keys(data, {"diagrams"}, "a poise-visual block").get("diagrams"), "diagrams", MAX_DIAGRAMS)
+            block, fence = None, ""
+        elif block is not None:
+            block.append(line)
+    if block is not None:
+        raise Invalid("a poise-visual block is not closed with ```.")
+    _list(raw, "diagrams", MAX_DIAGRAMS)
+    found = [_diagram(item, f"diagrams[{n}]") for n, item in enumerate(raw)]
+    if len({d["id"] for d in found}) != len(found):
+        raise Invalid("two diagrams share an id.")
+    return found
+
+
+def _diagram(raw: object, where: str) -> dict:
+    item = _keys(raw, {"id", "title", "kind", "nodes", "edges"}, where)
+    name = item.get("id")
+    if not isinstance(name, str) or not ID.match(name):
+        raise Invalid(f"{where}.id must be letters, digits, `_`, `.` or `-`, at most 40.")
+    if item.get("kind") not in KINDS:
+        raise Invalid(f"{where}.kind must be one of {', '.join(KINDS)}.")
+    nodes, edges, seen = [], [], set()
+    for n, raw_node in enumerate(_list(item.get("nodes"), f"{where}.nodes", MAX_NODES, 1)):
+        at = f"{where}.nodes[{n}]"
+        node = _keys(raw_node, {"id", "label", "detail", "group", "files", "change"}, at)
+        if not isinstance(node.get("id"), str) or not ID.match(node["id"]):
+            raise Invalid(f"{at}.id must be letters, digits, `_`, `.` or `-`, at most 40.")
+        if node["id"] in seen:
+            raise Invalid(f"{at}.id `{node['id']}` is used twice.")
+        seen.add(node["id"])
+        files = [_string(f, f"{at}.files", 200, True) for f in _list(node.get("files") or [], f"{at}.files", 30)]
+        nodes.append({"id": node["id"], "target": f"node:{name}/{node['id']}",
+                      "label": _string(node.get("label"), f"{at}.label", 60, True),
+                      "detail": _string(node.get("detail"), f"{at}.detail", 600),
+                      "group": _string(node.get("group"), f"{at}.group", 30), "files": files, "change": _change(node, at)})
+    used: dict[str, int] = {}
+    for n, raw_edge in enumerate(_list(item.get("edges") or [], f"{where}.edges", MAX_EDGES)):
+        at = f"{where}.edges[{n}]"
+        edge = _keys(raw_edge, {"from", "to", "label", "detail", "change"}, at)
+        ends = edge.get("from"), edge.get("to")
+        for end in ends:
+            if not isinstance(end, str) or end not in seen:
+                raise Invalid(f"{at} points at `{end}`, which is not a node in this diagram.")
+        if ends[0] == ends[1]:
+            raise Invalid(f"{at} links `{ends[0]}` to itself.")
+        target = f"edge:{name}/{ends[0]}->{ends[1]}"
+        used[target] = used.get(target, 0) + 1
+        edges.append({"from": ends[0], "to": ends[1], "target": target + (f"#{used[target]}" if used[target] > 1 else ""),
+                      "label": _string(edge.get("label"), f"{at}.label", 40),
+                      "detail": _string(edge.get("detail"), f"{at}.detail", 600), "change": _change(edge, at)})
+    return layout({"id": name, "title": _string(item.get("title"), f"{where}.title", 100, True),
+                   "kind": item["kind"], "nodes": nodes, "edges": edges})
+
+
+NODE_W, NODE_H, ROW_GAP, BEND_H = 172, 66, 28, 14
+
+
+def layout(diagram: dict) -> dict:
+    """Left-to-right layers: an edge points right unless it closes a cycle."""
+    names = [node["id"] for node in diagram["nodes"]]
+    out: dict[str, list[str]] = {name: [] for name in names}
+    for edge in diagram["edges"]:
+        out[edge["from"]].append(edge["to"])
+
+    # Depth-first: an edge back to a node still on the stack closes a cycle.
+    back, state, order = set(), dict.fromkeys(names, 0), []
+    for root in names:
+        stack = [(root, iter(out[root]))] if not state[root] else []
+        if stack:
+            state[root] = 1
+        while stack:
+            name, rest = stack[-1]
+            following = next(rest, None)
+            if following is None:
+                state[name] = 2
+                order.append(name)
+                stack.pop()
+            elif state[following] == 1:
+                back.add((name, following))
+            elif state[following] == 0:
+                state[following] = 1
+                stack.append((following, iter(out[following])))
+    layer = dict.fromkeys(names, 0)
+    for name in reversed(order):
+        for following in out[name]:
+            if (name, following) not in back:
+                layer[following] = max(layer[following], layer[name] + 1)
+
+    # Edges across several layers bend around the nodes between: one unit per layer.
+    columns: list[list[str]] = [[] for _ in range(max(layer.values()) + 1)]
+    for name in names:
+        columns[layer[name]].append(name)
+    links: list[tuple[str, str]] = []
+    chains = []
+    for n, edge in enumerate(diagram["edges"]):
+        low, high = sorted((edge["from"], edge["to"]), key=lambda name: layer[name])
+        chain = [low]
+        for level in range(layer[low] + 1, layer[high]):
+            bend = f"\0{n}.{level}"
+            columns[level].append(bend)
+            chain.append(bend)
+        chain.append(high)
+        links += list(zip(chain, chain[1:]))
+        chains.append(chain)
+    left: dict[str, list[str]] = {}
+    right: dict[str, list[str]] = {}
+    for a, b in links:
+        right.setdefault(a, []).append(b)
+        left.setdefault(b, []).append(a)
+
+    # Order each column by where its neighbours sit, sweeping both ways.
+    for sweep in range(8):
+        forward = sweep % 2 == 0
+        near = left if forward else right
+        for column in columns if forward else reversed(columns):
+            place = {name: i / max(1, len(c) - 1) if len(c) > 1 else 0.5 for c in columns for i, name in enumerate(c)}
+            column.sort(key=lambda name: (sum(place[o] for o in near[name]) / len(near[name])) if near.get(name) else place[name])
+
+    height = lambda name: BEND_H if name.startswith("\0") else NODE_H  # noqa: E731
+    tall = [sum(height(name) + ROW_GAP for name in column) - ROW_GAP for column in columns]
+    labels = [0] * len(columns)
+    for edge in diagram["edges"]:
+        first = min(layer[edge["from"]], layer[edge["to"]])
+        labels[first] = max(labels[first], len(edge["label"]))
+    spot: dict[str, tuple[float, float]] = {}
+    x = 0.0
+    for n, column in enumerate(columns):
+        y = (max(tall) - tall[n]) / 2
+        for name in column:
+            spot[name] = (x, y + height(name) / 2)
+            y += height(name) + ROW_GAP
+        x += NODE_W + max(56, min(300, 34 + labels[n] * 6.5))
+    for node in diagram["nodes"]:
+        cx, cy = spot[node["id"]]
+        node.update(x=round(cx), y=round(cy - NODE_H / 2), w=NODE_W, h=NODE_H)
+    pairs = {(edge["from"], edge["to"]) for edge in diagram["edges"]}
+    for edge, chain in zip(diagram["edges"], chains):
+        reverse = layer[edge["from"]] > layer[edge["to"]]
+        # Keep a request and its reply, and their labels, apart.
+        shift = (13 if reverse else -13) if (edge["to"], edge["from"]) in pairs else 0
+        points = [[round(spot[chain[0]][0] + NODE_W), round(spot[chain[0]][1] + shift)]]
+        for name in chain[1:-1]:
+            points += [[round(spot[name][0]), round(spot[name][1])], [round(spot[name][0] + NODE_W), round(spot[name][1])]]
+        points.append([round(spot[chain[-1]][0]), round(spot[chain[-1]][1] + shift)])
+        edge["points"] = points[::-1] if reverse else points
+    diagram.update(width=round(max(at for at, _ in spot.values()) + NODE_W), height=round(max(tall)))
+    return diagram
+
+
+def targets(text: str) -> dict[str, str]:
+    """Everything a comment can point at, with the words the agent is shown."""
+    found = {}
+    for section in outline(text):
+        found[section["id"]] = section["title"]
+        for block in section["blocks"]:
+            if block["kind"] == "table":
+                found.update({row["id"]: " | ".join(row["cells"])[:300] for row in block["rows"]})
+            else:
+                found[block["id"]] = block["text"][:300]
+    for diagram in visuals(text):
+        label = {node["id"]: node["label"] for node in diagram["nodes"]}
+        found.update({node["target"]: f"{node['label']} (in \"{diagram['title']}\")" for node in diagram["nodes"]})
+        found.update({edge["target"]: f"{label[edge['from']]} → {label[edge['to']]}"
+                      + (f": {edge['label']}" if edge["label"] else "") + f" (in \"{diagram['title']}\")"
+                      for edge in diagram["edges"]})
+    return found
+
+
+def view(slug: str) -> dict:
+    """All the page needs to draw the review."""
+    state = load(slug)
+    text = (review_dir(slug) / f"r{state['revision']}.md").read_text()
+    meta = _okf.split(text)[0] or {}
+    return {
+        **{key: state.get(key) for key in ("plan", "revision", "digest", "status", "version", "feedback", "drafts", "submitted_at")},
+        "title": str(meta.get("title") or _okf.first_title(_body(text)) or slug),
+        "repo": _plans.project_dir().name, "sections": outline(text), "diagrams": visuals(text),
+        "open_questions": len(_plans.open_questions(_body(text))),
+    }
+
+
+def _prose(text: str) -> list[str]:
+    """Body lines without diagram blocks, which are compared as data."""
+    kept, skipping = [], False
+    for line in _body(text).strip().splitlines():
+        if line.startswith("```poise-visual"):
+            skipping = True
+        elif skipping:
+            skipping = not line.startswith("```")
+        elif not re.fullmatch(r"[|:\s-]*-[|:\s-]*\|", line):  # a table's ruler says nothing
+            kept.append(line.rstrip())
+    return kept
+
+
+def compare(slug: str, old: int, new: int) -> dict:
+    """What changed between two submitted revisions: prose lines and diagram parts."""
+    before, after = ((review_dir(slug) / f"r{int(n)}.md").read_text() for n in (old, new))
+    lines = []
+    for line in list(difflib.unified_diff(_prose(before), _prose(after), lineterm="", n=2))[2:]:
+        kind = {"+": "added", "-": "removed", "@": "gap"}.get(line[:1], "same")
+        lines.append({"kind": kind, "text": "" if kind == "gap" else line[1:]})
+    parts = []
+    was, now = ({item["target"]: (d, kind, item) for d in visuals(text) for kind in ("nodes", "edges") for item in d[kind]}
+                for text in (before, after))
+    names_was, names_now = targets(before), targets(after)
+    fields = ("label", "detail", "group", "files", "change")
+    for target in [*was, *(t for t in now if t not in was)]:
+        if target not in now:
+            parts.append({"kind": "removed", "text": names_was[target]})
+        elif target not in was:
+            parts.append({"kind": "added", "text": names_now[target], "target": target})
+        elif any(was[target][2].get(f) != now[target][2].get(f) for f in fields):
+            parts.append({"kind": "changed", "text": names_now[target], "target": target})
+    return {"from": int(old), "to": int(new), "lines": lines, "parts": parts}

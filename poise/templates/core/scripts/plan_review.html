@@ -1,0 +1,492 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plan review</title>
+<style nonce="__NONCE__">
+:root {
+  color-scheme: light dark;
+  --paper: #fff; --field: #f3f6fa; --ink: #1f2328; --muted: #59636e; --line: #d1d9e0;
+  --steady: #2458d3; --on-steady: #fff; --drift: #c2382f; --ring: #8f6212; --ring-mark: #b7791f;
+  --steady-wash: #e9effc; --ring-wash: #fbf1de; --drift-wash: #fcebe9;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #0d1117; --field: #151b23; --ink: #f0f6fc; --muted: #9198a1; --line: #3d444d;
+    --steady: #7aa2ff; --on-steady: #0d1117; --drift: #ff8077; --ring: #e3b341; --ring-mark: #e3b341;
+    --steady-wash: #16233f; --ring-wash: #2b2310; --drift-wash: #351a1b;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 15px/1.55 var(--sans); }
+button, select, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--steady); outline-offset: 2px; }
+
+header { display: flex; flex-wrap: wrap; gap: 12px 40px; align-items: flex-end; justify-content: space-between; padding: 26px 32px 20px; }
+h1 { margin: 0; font-size: 27px; line-height: 1.2; font-weight: 650; letter-spacing: -.015em; max-width: 30em; text-wrap: balance; }
+.where { margin: 6px 0 0; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.track { display: block; height: 46px; max-width: 100%; }
+.track .path { fill: none; stroke: var(--drift); stroke-width: 2.5; stroke-linecap: round; }
+.track .settled { stroke: var(--steady); }
+.track .stop { fill: var(--paper); stroke: var(--drift); stroke-width: 2.5; }
+.track .now { stroke: var(--ring-mark); stroke-width: 4; }
+.track .done { stroke: var(--steady); stroke-width: 4; }
+.track text { fill: var(--muted); font: 12px var(--sans); text-anchor: middle; }
+
+.banner { padding: 10px 32px; background: var(--ring-wash); border-left: 4px solid var(--ring-mark); }
+.layout { display: grid; grid-template-columns: minmax(0, 1fr) 372px; }
+main { min-width: 0; }
+aside { position: sticky; top: 0; align-self: start; height: 100vh; display: flex; flex-direction: column; border-left: 1px solid var(--line); }
+
+.map { background: var(--field); border: 1px solid var(--line); border-width: 1px 0; }
+.bar { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; justify-content: space-between; padding: 12px 32px 0; }
+.set { display: flex; flex-wrap: wrap; gap: 2px 16px; }
+.set button { background: none; border: 0; border-bottom: 3px solid transparent; padding: 4px 0; color: var(--muted); }
+.set button:hover { color: var(--ink); }
+.set button[aria-pressed=true] { color: var(--ink); border-color: var(--steady); font-weight: 600; }
+.canvas { overflow: auto; max-height: 62vh; padding: 26px 32px 30px; }
+.sheet, .scaled { position: relative; }
+.scaled { transform-origin: 0 0; }
+.sheet svg { position: absolute; inset: 0; overflow: visible; }
+.wire { fill: none; stroke: var(--muted); stroke-width: 1.6; }
+.wire.added { stroke: var(--steady); stroke-width: 2.4; }
+.wire.changed { stroke: var(--ring-mark); stroke-width: 2.4; }
+.wire.removed { stroke: var(--drift); stroke-width: 2; stroke-dasharray: 5 5; }
+.node { position: absolute; display: flex; flex-direction: column; justify-content: center; padding: 4px 12px; text-align: left; line-height: 1.2; background: var(--paper); border: 1.5px solid var(--line); border-radius: 3px; }
+.node b { font-weight: 600; font-size: 14px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.node small { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.node:hover { border-color: var(--muted); }
+.node.added { border-color: var(--steady); border-left-width: 6px; }
+.node.changed { border-color: var(--ring-mark); border-left-width: 6px; }
+.node.removed { border: 1.5px dashed var(--drift); color: var(--muted); }
+.node.removed b { text-decoration: line-through; }
+.tag { position: absolute; transform: translate(-50%, -50%); background: var(--field); border: 0; border-radius: 9px; padding: 0 6px; font-size: 12px; line-height: 18px; color: var(--muted); white-space: nowrap; }
+.tag.bare { width: 14px; height: 14px; padding: 0; border: 1.5px solid var(--line); background: var(--paper); border-radius: 50%; }
+.tag:hover { color: var(--ink); border-color: var(--muted); }
+.key { display: flex; flex-wrap: wrap; gap: 4px 18px; padding: 0 32px 14px; font-size: 13px; color: var(--muted); }
+.key span::before { content: ""; display: inline-block; width: 12px; height: 12px; margin-right: 6px; vertical-align: -1px; border: 1.5px solid; border-left-width: 5px; }
+.key .added::before { border-color: var(--steady); }
+.key .changed::before { border-color: var(--ring-mark); }
+.key .removed::before { border: 1.5px dashed var(--drift); }
+
+.plan { padding: 8px 32px 80px; }
+.plan section { max-width: 76ch; }
+.plan section.wide { max-width: none; }
+.plan section, .plan > h2 { margin-top: 28px; }
+h2 { margin: 0 0 2px; font-size: 19px; line-height: 1.3; font-weight: 650; }
+h3 { margin: 8px 0 0; font-size: 15px; }
+code { font: .88em var(--mono); background: var(--field); padding: 1px 4px; border-radius: 3px; overflow-wrap: anywhere; }
+pre { margin: 0; padding: 12px 14px; overflow: auto; background: var(--field); font: 13px/1.5 var(--mono); }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 14px; }
+th { text-align: left; font-weight: 600; color: var(--muted); }
+th, td { padding: 8px 18px 8px 0; vertical-align: top; border-bottom: 1px solid var(--line); min-width: 7em; }
+.step { display: grid; grid-template-columns: 24px minmax(0, 1fr); }
+.step i { width: 14px; height: 14px; margin-top: 5px; border: 1.5px solid var(--muted); border-radius: 50%; }
+.step.ticked i { border-color: var(--steady); background: var(--steady); }
+.step p { margin: 0; }
+.step .more { color: var(--muted); font-size: 14px; }
+.spot.item { padding-left: 26px; }
+.item::before { content: ""; position: absolute; left: 12px; top: .95em; width: 5px; height: 5px; border-radius: 50%; background: var(--muted); }
+.spot.in1 { margin-left: 8px; } .spot.in2 { margin-left: 26px; } .spot.in3 { margin-left: 44px; }
+
+/* Anything that can carry a comment: click it, or reach its button by keyboard. */
+.spot { position: relative; margin: 2px -10px; padding: 3px 34px 3px 10px; border-radius: 3px; }
+.spot:hover, tr.row:hover { background: var(--field); }
+.ask { position: absolute; right: 5px; top: 4px; width: 22px; height: 22px; padding: 0; line-height: 20px; border: 1.5px solid var(--line); border-radius: 50%; background: var(--paper); color: var(--muted); font-size: 13px; opacity: 0; }
+.spot:hover .ask, tr.row:hover .ask, .ask:focus-visible, .noted .ask { opacity: 1; }
+tr.row { position: relative; }
+td.act { min-width: 34px; width: 34px; padding-right: 0; position: relative; }
+.noted .ask, .pin { background: var(--ring-mark); border-color: var(--ring-mark); color: var(--paper); font-weight: 600; }
+.pin { position: absolute; right: -9px; top: -9px; min-width: 20px; height: 20px; border-radius: 10px; font-size: 12px; line-height: 20px; text-align: center; }
+.chosen, tr.chosen { background: var(--steady-wash) !important; }
+.node.chosen, .tag.chosen { outline: 3px solid var(--steady); outline-offset: 1px; }
+
+.notes { flex: 1; overflow: auto; padding: 18px 20px; }
+.notes h2, .send h2 { margin: 0 0 8px; font-size: 15px; }
+.empty { color: var(--muted); margin: 0; }
+.about { padding-bottom: 18px; margin-bottom: 18px; border-bottom: 1px solid var(--line); }
+.about .quote { margin: 0 0 6px; font-weight: 600; overflow-wrap: anywhere; }
+.about .detail { margin: 0 0 8px; color: var(--muted); font-size: 14px; }
+.about ul { margin: 0 0 10px; padding: 0; list-style: none; font-size: 13px; }
+.note { margin: 0 0 14px; padding-left: 12px; border-left: 3px solid var(--ring-mark); }
+.note .quote { display: block; width: 100%; padding: 0; border: 0; background: none; text-align: left; color: var(--muted); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.note p { margin: 2px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.plain { padding: 0; border: 0; background: none; color: var(--steady); font-size: 13px; text-decoration: underline; text-underline-offset: 2px; }
+textarea { display: block; width: 100%; min-height: 76px; padding: 8px 10px; resize: vertical; background: var(--paper); border: 1.5px solid var(--line); border-radius: 3px; }
+label { display: block; margin-bottom: 4px; font-weight: 600; font-size: 14px; }
+.send { padding: 16px 20px 20px; border-top: 1px solid var(--line); }
+.acts { display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: center; margin-top: 10px; }
+.act-main, .act-second { padding: 8px 14px; border-radius: 3px; border: 1.5px solid var(--steady); font-weight: 600; }
+.act-main { background: var(--steady); color: var(--on-steady); }
+.act-second { background: none; color: var(--steady); }
+.acts .plain { margin-left: auto; color: var(--muted); }
+button:disabled { opacity: .45; cursor: default; }
+.problem { margin: 10px 0 0; color: var(--drift); }
+.state { margin: 0 0 4px; font-weight: 600; }
+
+.diff { font: 13px/1.6 var(--mono); overflow-x: auto; }
+.diff div { padding: 0 10px; white-space: pre-wrap; overflow-wrap: anywhere; min-height: 1.6em; border-left: 4px solid transparent; }
+.diff .added { background: var(--steady-wash); border-color: var(--steady); }
+.diff .removed { background: var(--drift-wash); border-color: var(--drift); text-decoration: line-through; text-decoration-color: var(--muted); }
+.diff .gap { min-height: 14px; }
+.parts { margin: 0 0 18px; padding: 0; list-style: none; }
+.parts li { padding-left: 12px; margin: 4px 0; border-left: 4px solid var(--steady); }
+.parts .changed { border-color: var(--ring-mark); } .parts .removed { border-color: var(--drift); }
+
+@media (max-width: 900px) {
+  header, .plan { padding-left: 18px; padding-right: 18px; }
+  .bar, .canvas, .key { padding-left: 18px; padding-right: 18px; }
+  .layout { grid-template-columns: minmax(0, 1fr); }
+  aside { position: static; height: auto; border-left: 0; border-top: 1px solid var(--line); }
+  .ask { opacity: 1; }
+}
+</style>
+</head>
+<body>
+<noscript>This page needs JavaScript to show the plan.</noscript>
+<div id="app"></div>
+<script nonce="__NONCE__">
+"use strict";
+// Draws what the server sends and nothing else. Text from the plan only ever
+// becomes a text node, so nothing an agent writes can run here.
+const token = location.hash.slice(1);
+const app = document.getElementById("app");
+const ui = { diagram: 0, mode: "all", zoom: 0, tab: "plan", chosen: null, text: {}, comments: [], general: "", problem: "", lost: false, busy: false, compared: null };
+let plan = null;
+let saving = 0;
+
+function el(name, props = {}, ...children) {
+  const svg = ["svg", "path", "circle", "text", "defs", "marker"].includes(name);
+  const node = svg ? document.createElementNS("http://www.w3.org/2000/svg", name) : document.createElement(name);
+  for (const [key, value] of Object.entries(props)) {
+    if (value === undefined || value === null || value === false) continue;
+    if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+    else if (key === "style") Object.assign(node.style, value);
+    else if (key === "class") node.setAttribute("class", value);
+    else if (key in node && !svg && key !== "list") node[key] = value;
+    else node.setAttribute(key, value === true ? "" : value);
+  }
+  node.append(...children.flat(3).filter((child) => child !== null && child !== undefined && child !== false));
+  return node;
+}
+
+async function api(path, body) {
+  const response = await fetch(path, {
+    method: body ? "POST" : "GET", cache: "no-store",
+    headers: { "X-Poise-Token": token, ...(body && { "Content-Type": "application/json" }) },
+    body: body && JSON.stringify(body),
+  });
+  const data = await response.json();
+  if (!response.ok) throw Object.assign(new Error(data.error || "The request failed."), { status: response.status });
+  return data;
+}
+
+const tidy = (text) => text.replace(/`|\*\*/g, "");
+// `code`, **bold** and web links. Everything else is shown as written.
+function inline(text) {
+  const out = [];
+  let at = 0;
+  for (const match of text.matchAll(/`([^`]+)`|\*\*([^*]+)\*\*|\[([^\]]+)\]\(([^)\s]+)\)/g)) {
+    out.push(text.slice(at, match.index));
+    if (match[1]) out.push(el("code", {}, match[1]));
+    else if (match[2]) out.push(el("strong", {}, match[2]));
+    else if (/^https?:\/\//.test(match[4])) out.push(el("a", { href: match[4], target: "_blank", rel: "noopener noreferrer" }, match[3]));
+    else out.push(match[3], " (", el("code", {}, match[4]), ")");
+    at = match.index + match[0].length;
+  }
+  return [...out, text.slice(at)];
+}
+
+// ── comments ────────────────────────────────────────────────────────────────
+const open = () => plan.status === "pending" && !ui.lost;
+const notesOn = (target) => ui.comments.filter((note) => note.target === target).length;
+
+function choose(target, quote, info = {}) {
+  ui.chosen = ui.chosen?.target === target ? null : { target, quote, ...info };
+  draw();
+  document.getElementById("comment")?.focus({ preventScroll: innerWidth > 900 });
+}
+function keep() {
+  clearTimeout(saving);
+  const body = { digest: plan.digest, comments: ui.comments, general: ui.general };
+  saving = setTimeout(() => { saving = 0; api("/api/draft", body).catch(fail); }, 350);
+}
+function fail(error) {
+  if (error.status === 409) return refresh();
+  if (error.status) ui.problem = error.message; else ui.lost = true;
+  draw();
+}
+function addComment() {
+  const { target, quote } = ui.chosen;
+  const comment = (ui.text[target] || "").trim();
+  if (!comment) return document.getElementById("comment").focus();
+  ui.comments.push({ target, quote, comment });
+  delete ui.text[target];
+  ui.chosen = null;
+  ui.problem = "";
+  keep();
+  draw();
+}
+function removeComment(index) { ui.comments.splice(index, 1); keep(); draw(); }
+
+async function decide(decision) {
+  if (decision === "cancelled" && !confirm("Cancel this review? The agent is told to stop and ask you how to continue.")) return;
+  // Words still in an open comment box belong to the decision too.
+  for (const [target, comment] of Object.entries(ui.text)) {
+    if (comment.trim()) ui.comments.push({ target, quote: "", comment: comment.trim() });
+  }
+  ui.text = {};
+  ui.problem = "";
+  clearTimeout(saving);
+  ui.busy = true;
+  draw();
+  try {
+    await api("/api/decide", { digest: plan.digest, decision, comments: ui.comments, general: ui.general });
+    ui.busy = false;
+    await refresh();
+  } catch (error) { ui.busy = false; fail(error); }
+}
+
+// ── parts of the page ───────────────────────────────────────────────────────
+
+// Revisions as a path: it wanders until the plan is approved, then runs straight.
+function track() {
+  const count = plan.revision, gap = Math.min(70, 300 / count), y = 17, done = plan.status === "approved";
+  const x = (n) => 16 + (n - 1) * gap;
+  let wander = `M${x(1)} ${y}`;
+  for (let n = 2; n <= count; n++) wander += `C${x(n - 1) + gap / 3} ${y - 20} ${x(n) - gap / 3} ${y + 20} ${x(n)} ${y}`;
+  const width = x(count) + (done ? 76 : 16);
+  const said = { pending: "waiting for your decision", changes_requested: "changes requested", approved: "approved", cancelled: "cancelled" }[plan.status];
+  return el("svg", { class: "track", width, height: 46, viewBox: `0 0 ${width} 46`, role: "img", "aria-label": `Revision ${count}, ${said}` },
+    el("path", { class: "path", d: wander }),
+    done && el("path", { class: "path settled", d: `M${x(count)} ${y}H${width - 3}` }),
+    Array.from({ length: count }, (_, i) => [
+      el("circle", { class: `stop ${i + 1 === count ? (done ? "done" : "now") : ""}`, cx: x(i + 1), cy: y, r: i + 1 === count ? 9 : 5 }),
+      (count < 12 || i + 1 === count) && el("text", { x: x(i + 1), y: 42 }, String(i + 1)),
+    ]));
+}
+
+function shown(item) {
+  return ui.mode === "all" || (ui.mode === "before" ? item.change !== "added" : item.change !== "removed");
+}
+function bend(points) {
+  let d = `M${points[0]}`;
+  for (let i = 1; i < points.length; i++) {
+    const [ax, ay] = points[i - 1], [bx, by] = points[i], half = (bx - ax) / 2;
+    d += ay === by ? `L${bx} ${by}` : `C${ax + half} ${ay} ${bx - half} ${by} ${bx} ${by}`;
+  }
+  return d;
+}
+function map() {
+  if (!plan.diagrams.length) return null;
+  const diagram = plan.diagrams[ui.diagram] ?? plan.diagrams[0];
+  const changes = new Set([...diagram.nodes, ...diagram.edges].map((item) => item.change).filter(Boolean));
+  if (!changes.size) ui.mode = "all";
+  // Before and after show a state; only the combined view colours what changes.
+  const mark = (item) => (ui.mode === "all" ? item.change : "");
+  const nodes = diagram.nodes.filter(shown), there = new Set(nodes.map((node) => node.id));
+  const edges = diagram.edges.filter((edge) => shown(edge) && there.has(edge.from) && there.has(edge.to));
+  const room = (innerWidth > 900 ? innerWidth - 372 : innerWidth) - 66;
+  const scale = ui.zoom || Math.max(.75, Math.min(1, room / diagram.width));
+  const label = Object.fromEntries(diagram.nodes.map((node) => [node.id, node.label]));
+  const pin = (target) => notesOn(target) > 0 && el("span", { class: "pin" }, String(notesOn(target)));
+  const chosen = (target) => (ui.chosen?.target === target ? " chosen" : "");
+  const press = (name, pressed, action) => el("button", { type: "button", "aria-pressed": String(pressed), onclick: action }, name);
+  return el("div", { class: "map" },
+    el("div", { class: "bar" },
+      el("div", { class: "set", role: "group", "aria-label": "Diagram" },
+        plan.diagrams.map((item, n) => press(item.title, item === diagram, () => { ui.diagram = n; ui.zoom = 0; draw(); }))),
+      el("div", { class: "set", role: "group", "aria-label": "View" },
+        changes.size > 0 && [["before", "Before"], ["after", "After"], ["all", "Changes"]].map(([mode, name]) =>
+          press(name, ui.mode === mode, () => { ui.mode = mode; draw(); })),
+        el("button", { type: "button", "aria-label": "Zoom out", onclick: () => { ui.zoom = Math.max(.3, scale - .15); draw(); } }, "−"),
+        el("button", { type: "button", "aria-label": "Zoom in", onclick: () => { ui.zoom = Math.min(2, scale + .15); draw(); } }, "+"),
+        ui.zoom > 0 && el("button", { type: "button", onclick: () => { ui.zoom = 0; draw(); } }, "Fit"))),
+    el("div", { class: "canvas", id: "canvas", tabindex: 0, role: "group", "aria-label": diagram.title },
+      el("div", { class: "sheet", style: { width: `${diagram.width * scale}px`, height: `${diagram.height * scale}px` } },
+        el("div", { class: "scaled", style: { width: `${diagram.width}px`, height: `${diagram.height}px`, transform: `scale(${scale})` } },
+          el("svg", { width: diagram.width, height: diagram.height, "aria-hidden": "true" },
+            el("defs", {}, ["", "added", "changed", "removed"].map((kind) =>
+              el("marker", { id: `tip${kind}`, viewBox: "0 0 10 10", refX: 9, refY: 5, markerWidth: 9, markerHeight: 9, markerUnits: "userSpaceOnUse", orient: "auto" },
+                el("path", { d: "M0 1L9 5L0 9z", style: { fill: `var(--${{ added: "steady", changed: "ring-mark", removed: "drift" }[kind] ?? "muted"})` } })))),
+            edges.map((edge) => el("path", { class: `wire ${mark(edge)}`, d: bend(edge.points), "marker-end": `url(#tip${mark(edge)})` }))),
+          nodes.map((node) => el("button", {
+            type: "button", class: `node ${mark(node)}${chosen(node.target)}`, title: node.label,
+            style: { left: `${node.x}px`, top: `${node.y}px`, width: `${node.w}px`, height: `${node.h}px` },
+            onclick: () => choose(node.target, node.label, { detail: node.detail, files: node.files, change: node.change }),
+          }, el("b", {}, node.label), node.group && el("small", {}, node.group), pin(node.target))),
+          edges.map((edge) => {
+            const middle = Math.floor((edge.points.length - 1) / 2), [a, b] = [edge.points[middle], edge.points[middle + 1]];
+            const name = `${label[edge.from]} to ${label[edge.to]}${edge.label ? `: ${edge.label}` : ""}`;
+            return el("button", {
+              type: "button", class: `tag${edge.label ? "" : " bare"}${chosen(edge.target)}`, "aria-label": name, title: name,
+              style: { left: `${(a[0] + b[0]) / 2}px`, top: `${(a[1] + b[1]) / 2}px` },
+              onclick: () => choose(edge.target, name, { detail: edge.detail, change: edge.change }),
+            }, edge.label, pin(edge.target));
+          })))),
+    ui.mode === "all" && changes.size > 0 && el("div", { class: "key" },
+      ["added", "changed", "removed"].filter((kind) => changes.has(kind)).map((kind) =>
+        el("span", { class: kind }, kind[0].toUpperCase() + kind.slice(1)))));
+}
+
+function asker(id, quote) {
+  const count = notesOn(id);
+  return el("button", { type: "button", class: "ask", "aria-label": `Comment on: ${quote.slice(0, 80)}`,
+    onclick: (event) => { event.stopPropagation(); choose(id, quote); } }, count ? String(count) : "+");
+}
+function spot(id, quote, kind, ...children) {
+  return el("div", { class: `spot ${kind}${notesOn(id) ? " noted" : ""}${ui.chosen?.target === id ? " chosen" : ""}`,
+    onclick: (event) => { if (!event.target.closest("a") && !String(getSelection())) choose(id, quote); } }, children, asker(id, quote));
+}
+function block(item) {
+  if (item.kind === "table") {
+    return el("div", { class: "scroll" }, el("table", {},
+      el("thead", {}, el("tr", {}, item.header.map((cell) => el("th", { scope: "col" }, inline(cell))), el("th", { "aria-label": "Comment" }))),
+      el("tbody", {}, item.rows.map((row) => {
+        const quote = row.cells.join(" | ");
+        return el("tr", { class: `row${notesOn(row.id) ? " noted" : ""}${ui.chosen?.target === row.id ? " chosen" : ""}`,
+          onclick: (event) => { if (!event.target.closest("a") && !String(getSelection())) choose(row.id, quote); } },
+          row.cells.map((cell) => el("td", {}, inline(cell))), el("td", { class: "act" }, asker(row.id, quote)));
+      }))));
+  }
+  if (item.kind === "heading") return spot(item.id, item.text, "", el("h3", {}, inline(item.text)));
+  if (item.kind === "code") return spot(item.id, item.text, "", el("pre", {}, item.text));
+  if (item.kind === "step") {
+    return spot(item.id, item.text, `step${item.done ? " ticked" : ""}`, el("i", { role: "img", "aria-label": item.done ? "Done" : "Not done" }),
+      el("div", {}, el("p", {}, inline(item.text)), item.details.map((line) => el("p", { class: "more" }, inline(line)))));
+  }
+  return spot(item.id, item.text, item.kind === "item" ? `item in${item.level}` : "", inline(item.text));
+}
+function prose() {
+  return plan.sections.filter((section) => section.blocks.length).map((section) =>
+    el("section", { class: section.blocks.some((item) => item.kind === "table") ? "wide" : "" },
+      spot(section.id, section.title, "", el("h2", {}, section.title)), section.blocks.map(block)));
+}
+function difference() {
+  const data = ui.compared;
+  if (!data) return el("p", { class: "empty" }, "Loading the comparison.");
+  return [
+    data.parts.length > 0 && [el("h2", {}, "In the diagrams"), el("ul", { class: "parts" },
+      data.parts.map((part) => el("li", { class: part.kind }, `${part.kind[0].toUpperCase()}${part.kind.slice(1)}: ${part.text}`)))],
+    el("h2", {}, "In the text"),
+    data.lines.length ? el("div", { class: "diff" }, data.lines.map((line) => el("div", { class: line.kind }, line.text)))
+      : el("p", { class: "empty" }, "The text is the same."),
+  ];
+}
+async function compareWith(from) {
+  ui.tab = "diff"; ui.compared = null; draw();
+  try { ui.compared = await api(`/api/compare?from=${from}&to=${plan.revision}`); draw(); } catch (error) { fail(error); }
+}
+
+function about() {
+  const { target, quote, detail, files, change } = ui.chosen;
+  return el("div", { class: "about" },
+    el("p", { class: "quote" }, tidy(quote.length > 180 ? `${quote.slice(0, 180)}…` : quote)),
+    change && el("p", { class: "detail" }, { added: "This plan adds it.", changed: "This plan changes it.", removed: "This plan removes it." }[change]),
+    detail && el("p", { class: "detail" }, detail),
+    files?.length > 0 && el("ul", {}, files.map((file) => el("li", {}, el("code", {}, file)))),
+    open() && [
+      el("label", { for: "comment" }, "Your comment"),
+      el("textarea", { id: "comment", value: ui.text[target] || "", oninput: (event) => { ui.text[target] = event.target.value; },
+        onkeydown: (event) => { if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) addComment(); if (event.key === "Escape") choose(target, quote); } }),
+      el("div", { class: "acts" }, el("button", { type: "button", class: "act-second", onclick: addComment }, "Add comment"),
+        el("button", { type: "button", class: "plain", onclick: () => choose(target, quote) }, "Close"))]);
+}
+function rail() {
+  const waiting = plan.status === "pending";
+  const notes = waiting ? ui.comments : plan.feedback;
+  const count = ui.comments.length + (ui.general.trim() ? 1 : 0);
+  const outcome = {
+    approved: ["Approved", "The agent can start on this plan. You can close this tab."],
+    cancelled: ["Cancelled", "The agent was told to stop and ask you. You can close this tab."],
+    changes_requested: ["Changes requested", "The agent has your comments and is revising the plan. The next revision appears here, or in a new tab."],
+  }[plan.status];
+  return el("aside", { "aria-label": "Review" },
+    el("div", { class: "notes", id: "notes" },
+      ui.chosen && about(),
+      el("h2", {}, waiting ? "Your comments" : "What you sent"),
+      notes.length === 0 && el("p", { class: "empty" }, waiting ? "Select a box, a connection or any line of the plan to comment on it." : "No comments."),
+      notes.map((note, index) => el("div", { class: "note" },
+        el("button", { type: "button", class: "quote", title: note.quote, disabled: note.target === "general",
+          onclick: () => choose(note.target, note.quote) }, note.target === "general" ? "Overall" : tidy(note.quote || "The plan")),
+        el("p", {}, note.comment),
+        open() && el("button", { type: "button", class: "plain", onclick: () => removeComment(index) }, "Remove")))),
+    el("div", { class: "send", "aria-live": "polite" }, waiting ? [
+      el("label", { for: "general" }, "Overall feedback"),
+      el("textarea", { id: "general", value: ui.general, disabled: !open(), oninput: (event) => { ui.general = event.target.value; keep(); buttons(); } }),
+      plan.open_questions > 0 && el("p", { class: "problem" }, `${plan.open_questions} open question${plan.open_questions > 1 ? "s" : ""} in this plan ${plan.open_questions > 1 ? "are" : "is"} not answered yet.`),
+      ui.problem && el("p", { class: "problem", role: "alert" }, ui.problem),
+      el("div", { class: "acts" },
+        el("button", { type: "button", id: "approve", class: "act-main", disabled: !open() || ui.busy, onclick: () => decide("approved") }, approveLabel(count)),
+        el("button", { type: "button", id: "request", class: "act-second", disabled: !open() || ui.busy, onclick: () => decide("changes_requested") }, "Request changes"),
+        el("button", { type: "button", class: "plain", disabled: !open() || ui.busy, onclick: () => decide("cancelled") }, "Cancel review")),
+    ] : [el("p", { class: "state" }, outcome[0]), el("p", { class: "empty" }, outcome[1])]));
+}
+const approveLabel = (count) => (count ? `Approve with ${count} note${count > 1 ? "s" : ""}` : "Approve plan");
+function buttons() {
+  document.getElementById("approve").textContent = approveLabel(ui.comments.length + (ui.general.trim() ? 1 : 0));
+}
+
+function draw() {
+  // The page is redrawn whole; put the reader back where they were.
+  const spots = ["canvas", "notes"].map((id) => { const node = document.getElementById(id); return [id, node?.scrollLeft, node?.scrollTop]; });
+  const active = document.activeElement, focus = active?.id, caret = active?.selectionStart;
+  const tab = (name, pressed, action) => el("button", { type: "button", "aria-pressed": String(pressed), onclick: action }, name);
+  document.title = `${plan.status === "pending" ? "Review" : "Closed"}: ${plan.title}`;
+  app.replaceChildren(...[
+    ui.lost && plan.status === "pending" && el("div", { class: "banner", role: "alert" },
+      `The agent session that opened this page has ended. Your saved comments are kept. Ask the agent to continue the review, or run “make review” in the repository.`),
+    el("div", { class: "layout" },
+      el("main", {},
+        el("header", {}, el("div", {}, el("h1", {}, plan.title), el("p", { class: "where" }, `${plan.repo}/${plan.plan}`)), track()), map(), el("div", { class: "plan" },
+        plan.revision > 1 && el("div", { class: "set", role: "group", "aria-label": "Show" },
+          tab("Plan", ui.tab === "plan", () => { ui.tab = "plan"; draw(); }),
+          Array.from({ length: Math.min(5, plan.revision - 1) }, (_, i) => plan.revision - 1 - i).map((from) =>
+            tab(`Changes since ${from}`, ui.tab === "diff" && ui.compared?.from === from, () => compareWith(from)))),
+        ui.tab === "diff" ? difference() : prose())),
+      rail()),
+  ].filter(Boolean));
+  for (const [id, left, top] of spots) { const node = document.getElementById(id); if (node && top !== undefined) { node.scrollLeft = left; node.scrollTop = top; } }
+  const again = focus && document.getElementById(focus);
+  if (again && again !== document.activeElement) { again.focus({ preventScroll: true }); if (caret !== undefined && again.setSelectionRange) again.setSelectionRange(caret, caret); }
+}
+
+async function refresh() {
+  const next = await api("/api/review");
+  const moved = !plan || plan.digest !== next.digest || plan.status !== next.status;
+  if (moved) {
+    ui.comments = next.drafts.comments;
+    ui.general = next.drafts.general;
+    ui.chosen = null;
+    if (plan && plan.revision !== next.revision) { ui.tab = "plan"; ui.compared = null; }
+  }
+  plan = next;
+  ui.lost = false;
+  draw();
+}
+async function follow() {
+  for (;;) {
+    try {
+      const { version } = await api(`/api/wait?version=${plan.version}`);
+      if (version !== plan.version) await refresh();
+      else if (ui.lost) { ui.lost = false; draw(); }
+    } catch {
+      if (!ui.lost) { ui.lost = true; draw(); }
+      await new Promise((done) => setTimeout(done, 2000));
+    }
+  }
+}
+addEventListener("resize", () => { if (plan && !ui.zoom && !document.activeElement?.matches("textarea")) draw(); });
+refresh().then(follow, (error) => {
+  app.replaceChildren(el("div", { class: "plan" }, el("h2", {}, "This review cannot be opened"),
+    el("p", {}, `${error.message} Use the link from the newest review, or run “make review” in the repository.`)));
+});
+</script>
+</body>
+</html>

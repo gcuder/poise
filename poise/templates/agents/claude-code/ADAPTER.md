@@ -72,6 +72,24 @@ Files in `.claude/commands/` are invoked by name: `sync-docs.md` is
 that is the recommended path: the `ExitPlanMode` hook saves the approved plan
 for you. `commands/plan.md` is the fallback for headless runs.
 
+## Plan review (`plan_gate.review: true`)
+
+| File | Purpose |
+|------|---------|
+| `.mcp.json` | Starts `scripts/plan_review.py`, which offers the `review_plan` tool. Your other servers are kept |
+| `.claude/hooks/plan_review.sh` | `PreToolUse` hook on `ExitPlanMode`: opens the plan in the browser and answers with the decision |
+
+- **First use:** Claude Code asks each user once to approve the project's
+  `poise` server, and asks before the tool runs. To skip the second prompt, add
+  `mcp__poise__review_plan` to `permissions.allow` in your own settings.
+- **Plan mode** does not run MCP tools that write, so the hook does the review.
+  Approving in the browser leaves plan mode with no second prompt in the
+  terminal. Asking for changes sends your comments back and planning goes on.
+- **If the hook fails or times out** (30 minutes), Claude Code shows its own
+  prompt. Accepting there saves the plan but does not open the plan gate.
+- **Headless runs** (`claude -p`) have no `ExitPlanMode`. Run them outside plan
+  mode, with the tool allowed.
+
 ## Escape hatches
 
 `POISE_BRIEF=0`, `POISE_NUDGE_PLAN=0`, `POISE_NUDGE_DOCS=0`, `POISE_GATE=0`,
@@ -88,3 +106,8 @@ for you. `commands/plan.md` is the fallback for headless runs.
 
 Verified in a live Claude Code 2.1 session: brief at session start, guard
 block, and post-edit findings all reached the model.
+
+Plan review was run live in Claude Code 2.1.358, through the tool and through
+`ExitPlanMode` in plan mode (over the SDK stream, not the terminal UI):
+a session killed mid-review and resumed with the comments kept, a wait of more than two
+minutes, changes requested, a second revision approved, then the edits.

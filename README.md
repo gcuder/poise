@@ -98,6 +98,7 @@ Everything poise enforces is data in `poise.json`. To change a rule, edit it. No
 |---|---|
 | `make check` | Runs both checks. Point CI at this |
 | `make plan name=add-search` | Starts a plan from the template |
+| `make review` | Opens a plan for approval, if [plan review](#questions) is on |
 | `make gc` | Reports finished plans, stale docs and broken links |
 | Say `upgrade harness` | Updates the harness to a newer poise. Your rules and docs are kept |
 
@@ -177,6 +178,17 @@ No. Real code has drifted from its intended structure somewhere. Fix the violati
 <br>
 
 One or two files never need a plan, and the count starts again with each request. At commit time it stops agents and only warns people.
+
+</details>
+
+<details>
+<summary><b>Can I approve a plan before the agent starts?</b></summary>
+
+<br>
+
+Yes. Set `"review": true` under `plan_gate` in `poise.json` and say `upgrade harness`. The agent's plan then opens in your browser, with diagrams of what it adds, changes and removes. Comment on any box, connection, step or decision, ask for changes, compare revisions, and approve. Until you approve, the plan gate stays shut. If the plan changes later, it needs your approval again; ticking off steps does not count as a change.
+
+The page runs on your machine only, while the agent is running. Over SSH, run `make review` and follow the link.
 
 </details>
 

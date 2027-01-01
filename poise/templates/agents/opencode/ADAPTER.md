@@ -49,6 +49,14 @@ rules, plan-gate thresholds) is read from `poise.json` at the repo root by the
 shared `scripts/*.py`. These files are managed: `poise.py upgrade` rewrites
 them, so change behaviour in `poise.json`, not here.
 
+## Plan review (`plan_gate.review: true`)
+
+`opencode.json` gains one local MCP server, `mcp.poise`, which offers the tool
+as `poise_review_plan`. Your other servers are kept. Restart OpenCode after
+switching it on. The plugin notes which plan each session submits, so the gate
+asks for that plan's approval. The built-in plan agent may call the tool too: it
+can send the plan as text when it is not allowed to write files.
+
 ## Skills
 
 OpenCode loads skills from `.opencode/skills/*/SKILL.md` and also from `.claude/skills/*/SKILL.md` natively.
@@ -79,3 +87,7 @@ Custom commands are defined as markdown files in `.opencode/commands/`. The mark
 
 Verified in a live OpenCode 1.19 session (`opencode run`): guard block on a
 shell command and post-edit findings appended to the write result.
+
+Plan review was run live the same way (`opencode run`):
+a session killed mid-review and resumed with the comments kept, a wait of more than two
+minutes, changes requested, a second revision approved, then the edits.

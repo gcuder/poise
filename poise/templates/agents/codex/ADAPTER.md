@@ -57,6 +57,20 @@ rules, plan-gate thresholds) is read from `poise.json` at the repo root by the
 shared `scripts/*.py`. These files are managed: `poise.py upgrade` rewrites
 them, so change behaviour in `poise.json`, not here.
 
+## Plan review (`plan_gate.review: true`)
+
+The marked block in `.codex/config.toml` also registers the `poise` MCP server,
+with the `review_plan` tool and `tool_timeout_sec = 1800` (the default of 60
+seconds is too short for a person to read a plan). The plan-gate matcher gains
+the tool's name, so **review the changed hook in `/hooks`** after switching it on.
+
+Codex hooks are not told about plan mode, and it has no documented hook for a
+finished plan. Leave plan mode, let the agent write the plan to
+`docs/exec-plans/active/`, and it submits it from there.
+
+The server gets a few extra variables (`BROWSER`, `DISPLAY`, `SSH_CONNECTION`, …)
+so it can find your browser, or tell that there is none.
+
 ## WORKFLOW.md
 
 The `WORKFLOW.md` file documents the expected agent workflow in plain language.
@@ -94,3 +108,7 @@ The harness provides the environment; Symphony provides the dispatch loop.
 Verified in a live Codex 0.180 session (`codex exec`): brief at session start,
 guard block on a shell command, and post-edit findings after `apply_patch` all
 reached the model.
+
+Plan review was run live the same way (`codex exec`, hooks trusted by flag):
+a session killed mid-review and resumed with the comments kept, a wait of more than two
+minutes, changes requested, a second revision approved, then the edits.

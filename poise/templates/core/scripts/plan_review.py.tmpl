@@ -1,0 +1,508 @@
+#!/usr/bin/env python3
+"""
+Plan review in the browser for {{REPO_NAME}}. Present only while `plan_gate.review` is on.
+
+One program, three ways in. It lives only as long as whoever started it: there
+is no background service.
+
+    plan_review.py                 MCP server on stdio, started by the agent. One
+                                   tool, `review_plan`: submit, revise, resume or
+                                   check a plan, and wait for the person's decision.
+    plan_review.py --hook          Claude Code's PreToolUse hook on ExitPlanMode,
+                                   because plan mode refuses MCP tools that write.
+    plan_review.py --open [name]   for a person (`make review`): open a review by
+                                   hand, e.g. over SSH where no browser can start.
+
+The page is served on 127.0.0.1, on a random port. Every request needs a token
+that exists only in this process and in the link given to the browser. The
+agent is never shown the link, and no tool can approve.
+
+What a review is, and where it is kept, is _review.py's job.
+Standard library only. POISE_REVIEW_WAIT sets how many seconds a call waits.
+"""
+
+from __future__ import annotations
+
+import hmac
+import json
+import os
+import secrets
+import select
+import sys
+import threading
+import time
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+# This file's own repo, whatever a parent agent session left in the environment.
+os.environ["CLAUDE_PROJECT_DIR"] = str(HERE.parent)
+import _okf  # noqa: E402
+import _plans  # noqa: E402
+import _review  # noqa: E402
+
+# Below the limits the adapters set: Codex 30 min, Claude Code's idle limit 30 min.
+WAIT_SECONDS = float(os.environ.get("POISE_REVIEW_WAIT") or 1500)
+PROGRESS_SECONDS = 10
+MAX_POST = 1_000_000
+OWNER = _review.Owner()
+
+
+# ── the page ─────────────────────────────────────────────────────────────────
+
+class Page:
+    """Serves one plan's review until it is closed."""
+
+    def __init__(self, slug: str) -> None:
+        self.slug = slug
+        self.token = secrets.token_urlsafe(32)
+        self.open = True
+        self.watching = 0       # browser tabs holding a long poll
+        self.seen = 0.0
+        self.by_hand = False
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), type("Handler", (_Handler,), {"page": self}))
+        self.server.daemon_threads = True
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True).start()
+
+    @property
+    def url(self) -> str:
+        # In the fragment, the token is never sent in a request line or a Referer.
+        return f"http://127.0.0.1:{self.port}/#{self.token}"
+
+    def has_tab(self) -> bool:
+        return self.watching > 0 or time.monotonic() - self.seen < 3
+
+    def close(self) -> None:
+        if self.open:
+            time.sleep(0.6)  # let the tab collect the final state
+            self.open = False
+            self.server.shutdown()
+            self.server.server_close()
+
+
+class _Handler(BaseHTTPRequestHandler):
+    page: Page
+    protocol_version = "HTTP/1.1"
+    server_version, sys_version = "poise", ""
+
+    def log_message(self, *args: object) -> None:
+        pass  # stderr belongs to the agent's log, stdout to the protocol
+
+    def _send(self, code: int, body: bytes, kind: str, extra: dict[str, str] | None = None) -> None:
+        self.send_response(code)
+        headers = {"Content-Type": kind, "Content-Length": str(len(body)), "Cache-Control": "no-store",
+                   "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY"}
+        for name, value in {**headers, **(extra or {})}.items():
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, code: int, data: dict) -> None:
+        self._send(code, json.dumps(data).encode(), "application/json")
+
+    def _allowed(self) -> bool:
+        """The browser page this process opened, and nothing else on this machine."""
+        origin = f"127.0.0.1:{self.page.port}"
+        if self.headers.get("Host") != origin:  # a name that resolves here is someone else's page
+            return False
+        if self.headers.get("Origin") not in (None, f"http://{origin}"):
+            return False
+        return urlsplit(self.path).path == "/" or hmac.compare_digest(
+            (self.headers.get("X-Poise-Token") or "").encode(), self.page.token.encode())
+
+    def _run(self, work) -> None:  # noqa: ANN001
+        try:
+            if self._allowed():
+                work()
+            else:
+                self.close_connection = True  # a refused body is left unread
+                self._json(403, {"error": "This link is not valid for the open review."})
+        except _review.Conflict as error:
+            self._json(409, {"error": str(error)})
+        except (ValueError, KeyError, TypeError, _review.Invalid) as error:
+            self._json(400, {"error": str(error)})
+        except OSError:
+            self.close_connection = True  # the tab went away
+
+    def do_GET(self) -> None:
+        self._run(self._get)
+
+    def do_POST(self) -> None:
+        self._run(self._post)
+
+    def _get(self) -> None:
+        url, slug = urlsplit(self.path), self.page.slug
+        query = {key: values[0] for key, values in parse_qs(url.query).items()}
+        if url.path == "/":
+            nonce = secrets.token_urlsafe(16)
+            policy = (f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; connect-src 'self'; "
+                      "img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+            html = (HERE / "plan_review.html").read_text(encoding="utf-8").replace("__NONCE__", nonce)
+            self._send(200, html.encode(), "text/html; charset=utf-8", {"Content-Security-Policy": policy})
+        elif url.path == "/api/review":
+            self.page.seen = time.monotonic()
+            self._json(200, _review.view(slug))
+        elif url.path == "/api/wait":
+            self._wait(int(query.get("version") or 0))
+        elif url.path == "/api/compare":
+            self._json(200, _review.compare(slug, int(query["from"]), int(query["to"])))
+        else:
+            self._json(404, {"error": "Not found."})
+
+    def _wait(self, version: int) -> None:
+        """Answers when the review moves on, so an open tab follows the agent."""
+        self.page.watching += 1
+        try:
+            until = time.monotonic() + 20
+            while time.monotonic() < until and self.page.open and _review.load(self.page.slug).get("version") == version:
+                time.sleep(0.25)
+        finally:
+            self.page.watching -= 1
+            self.page.seen = time.monotonic()
+        self._json(200, {"version": _review.load(self.page.slug).get("version")})
+
+    def _post(self) -> None:
+        length = int(self.headers.get("Content-Length") or 0)
+        if not 0 < length <= MAX_POST:
+            self.close_connection = True
+            raise ValueError("The request is empty or too large.")
+        data = json.loads(self.rfile.read(length))
+        given = (str(data.get("digest")), data.get("comments"), data.get("general"))
+        path = urlsplit(self.path).path
+        if path == "/api/draft":
+            _review.draft(self.page.slug, *given)
+            self._json(200, {"saved": True})
+        elif path == "/api/decide":
+            state = _review.decide(self.page.slug, given[0], str(data.get("decision")), *given[1:])
+            self._json(200, {"status": state["status"], "version": state["version"]})
+        else:
+            self._json(404, {"error": "Not found."})
+
+
+def open_browser(url: str) -> bool:
+    """False when nobody would see the page: the person then runs `make review`."""
+    if not os.environ.get("BROWSER"):
+        headless = sys.platform.startswith("linux") and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")
+                                                            or os.environ.get("WSL_DISTRO_NAME"))
+        if headless or os.environ.get("SSH_CONNECTION"):
+            return False
+    try:
+        return webbrowser.open(url)
+    except (webbrowser.Error, OSError):
+        return False
+
+
+# ── one review, from submission to answer ────────────────────────────────────
+
+PAGES: dict[str, Page] = {}
+NEXT = {
+    "approved": "Approved. Implement {plan} now and tick its steps as you go. Feedback, if any, is a set of notes that "
+                "do not change the plan. Any other edit to the plan needs a new review.",
+    "changes_requested": "Not approved. Revise {plan} to answer every comment, then {again} for another review. "
+                         "Do not edit source files yet.",
+    "cancelled": "The user cancelled the review. Do not implement this plan. Ask them how to continue.",
+    "pending": "No decision yet, and this is not an approval. {Again} to keep waiting. Do not edit source files.",
+    "no_browser": "The review is open, but no browser could be started here. Ask the user to run `make review name={slug}` "
+                  "in their own terminal, then {again} to wait for the decision. This is not an approval.",
+    "busy": "Another agent session has this plan under review. Ask the user which session should continue.",
+}
+
+
+def answer(status: str, state: dict, slug: str, again: str, hint: str = "") -> dict:
+    plan = state.get("plan") or f"docs/exec-plans/active/{slug}.md"
+    text = NEXT[hint or status].format(plan=plan, slug=slug, again=again, Again=again[0].upper() + again[1:])
+    return {"status": status, "revision": state.get("revision", 0), "plan": plan,
+            "feedback": state.get("feedback") or [] if status != "pending" else [], "next": text}
+
+
+def review(path: Path, again: str, stop: threading.Event, beat=None) -> dict:  # noqa: ANN001
+    """Submit the plan, show it, and wait for a decision, a timeout or `stop`."""
+    slug = path.stem
+    if not OWNER.claim(slug):
+        return answer("busy", _review.load(slug), slug, again)
+    try:
+        state = _review.submit(path)
+    except _review.Invalid:
+        if slug not in PAGES:
+            OWNER.release(slug)
+        raise
+    if state["status"] == "pending":
+        page = PAGES.get(slug)
+        if page is None:
+            page = PAGES[slug] = Page(slug)
+        if not page.has_tab() and not page.by_hand and not open_browser(page.url):
+            page.by_hand = True  # said once; the next call waits for `make review`
+            return answer("pending", state, slug, again, "no_browser")
+        state = wait(slug, state, stop, beat)
+    status = state["status"]
+    if status != "pending":
+        _review.delivered(slug)
+    if status in ("approved", "cancelled"):
+        page = PAGES.pop(slug, None)
+        if page:
+            page.close()
+        OWNER.release(slug)
+    return answer(status, state, slug, again)
+
+
+def wait(slug: str, state: dict, stop: threading.Event, beat=None) -> dict:  # noqa: ANN001
+    started = last = time.monotonic()
+    while state.get("status") == "pending" and not stop.wait(0.25):
+        now = time.monotonic()
+        if now - started > WAIT_SECONDS:
+            break
+        if beat and now - last >= PROGRESS_SECONDS:
+            last = now
+            beat(int(now - started))
+        state = _review.load(slug) or state
+    return state
+
+
+# ── MCP over stdio ───────────────────────────────────────────────────────────
+
+VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
+TOOL = {
+    "name": "review_plan",
+    "title": "Review plan with the user",
+    "description": (
+        "Show an execution plan to the user in their browser and wait for their decision. Call it once the plan in "
+        "docs/exec-plans/active/ is complete, before editing source files. Returns JSON with `status`: `approved` "
+        "(implement it), `changes_requested` (revise the plan for every entry in `feedback`, then call again with the "
+        "same path), `cancelled` (stop and ask the user), `pending` (no decision yet: call again to keep waiting), "
+        "`busy` or `invalid` (fix what `next` says). Calling again with an unchanged plan resumes the same review, so "
+        "it also works as a status check after an interruption. Only the user can approve. In Claude Code's plan mode, "
+        "present the plan with ExitPlanMode instead: that opens the same review. "
+        + _review.VISUAL_HELP),
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "path": {"type": "string", "description": "The plan file, e.g. docs/exec-plans/active/add-search.md"},
+            "plan": {"type": "string", "description": "Instead of path, when you cannot write files: the whole plan as "
+                                                      "Markdown. It is saved to docs/exec-plans/active/ under its title."},
+        },
+        "additionalProperties": False,
+    },
+    "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+}
+
+
+class Mcp:
+    def __init__(self) -> None:
+        # Nothing but the protocol may reach stdout, including what a browser prints.
+        self.out = os.fdopen(os.dup(1), "w", encoding="utf-8")
+        os.dup2(2, 1)
+        self.lock = threading.Lock()
+        self.turn = threading.Lock()
+        self.calls: dict[object, threading.Event] = {}
+        self.agent = "mcp"
+
+    def send(self, message: dict) -> None:
+        with self.lock:
+            try:
+                self.out.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
+                self.out.flush()
+            except (OSError, ValueError):
+                pass  # the agent is gone; the review stays on disk
+
+    def serve(self) -> int:
+        for line in sys.stdin:
+            try:
+                message = json.loads(line)
+            except ValueError:
+                self.send({"id": None, "error": {"code": -32700, "message": "parse error"}})
+                continue
+            if isinstance(message, dict):
+                self.handle(message)
+        for stop in list(self.calls.values()):
+            stop.set()
+        return 0
+
+    def handle(self, message: dict) -> None:
+        method, ident = message.get("method"), message.get("id")
+        params = message.get("params") if isinstance(message.get("params"), dict) else {}
+        if method == "notifications/cancelled":
+            stop = self.calls.get(params.get("requestId"))
+            if stop:
+                stop.set()
+        if ident is None or not method:
+            return
+        if method == "initialize":
+            asked = params.get("protocolVersion")
+            self.agent = str((params.get("clientInfo") or {}).get("name") or "mcp")
+            self.send({"id": ident, "result": {
+                "protocolVersion": asked if asked in VERSIONS else VERSIONS[0], "capabilities": {"tools": {}},
+                "serverInfo": {"name": "poise", "version": "{{POISE_VERSION}}"},
+                "instructions": "Plans in this repository need the user's approval. Use review_plan."}})
+        elif method == "ping":
+            self.send({"id": ident, "result": {}})
+        elif method == "tools/list":
+            self.send({"id": ident, "result": {"tools": [TOOL]}})
+        elif method == "tools/call" and params.get("name") == TOOL["name"]:
+            stop = self.calls[ident] = threading.Event()
+            threading.Thread(target=self.call, args=(ident, params, stop), daemon=True).start()
+        elif method == "tools/call":
+            self.send({"id": ident, "error": {"code": -32602, "message": "unknown tool"}})
+        else:
+            self.send({"id": ident, "error": {"code": -32601, "message": "method not found"}})
+
+    def call(self, ident: object, params: dict, stop: threading.Event) -> None:
+        token = (params.get("_meta") or {}).get("progressToken")
+
+        def beat(seconds: int) -> None:
+            if token is not None:
+                self.send({"method": "notifications/progress", "params": {
+                    "progressToken": token, "progress": seconds, "message": "Waiting for the user's review"}})
+
+        given = params.get("arguments") or {}
+        try:
+            with self.turn:  # parallel calls from one agent take turns
+                if stop.is_set():
+                    return
+                result = self._review(given, stop, beat)
+        except _review.Invalid as error:
+            result = {"status": "invalid", "revision": 0, "plan": "", "feedback": [], "next": f"{error} Then call review_plan again."}
+        except Exception as error:  # the agent needs an answer, whatever went wrong
+            result = {"status": "invalid", "revision": 0, "plan": "", "feedback": [],
+                      "next": f"The review could not be opened: {error}. This is not an approval. Tell the user."}
+        self.calls.pop(ident, None)
+        if not stop.is_set():
+            self.send({"id": ident, "result": {
+                "content": [{"type": "text", "text": json.dumps(result, indent=2, ensure_ascii=False)}],
+                "isError": result["status"] == "invalid"}})
+
+    def _review(self, given: dict, stop: threading.Event, beat) -> dict:  # noqa: ANN001
+        again = "call review_plan again with this path"
+        if isinstance(given.get("path"), str) and given["path"].strip():
+            return review(_review.plan_path(given["path"].strip()), again, stop, beat)
+        if isinstance(given.get("plan"), str) and given["plan"].strip():
+            return review_text(given["plan"], f"{self.agent}/review-plan", again, stop, beat)
+        raise _review.Invalid("give `path` or `plan`.")
+
+
+def review_text(text: str, by: str, again: str, stop: threading.Event, beat=None) -> dict:  # noqa: ANN001
+    """Review a plan that is not a file yet: check it, save it to active/, then go on."""
+    import capture_plan
+    slug = capture_plan.slug_of(text)
+    if not slug:
+        raise _review.Invalid("the plan needs a title: start it with `# <title>`.")
+    _review.visuals(text)
+    # Before the file is written: another session may have this very plan open.
+    if not OWNER.claim(slug):
+        return answer("busy", _review.load(slug), slug, again)
+    return review(capture_plan.save(text, by, approved=False)[0], again, stop, beat)
+
+
+# ── Claude Code plan mode ────────────────────────────────────────────────────
+
+def _watch_caller(gone: threading.Event) -> None:
+    """Set `gone` once nobody reads our answer: Claude Code was closed or killed.
+
+    Otherwise this process would wait on, and keep the next session out of the review.
+    """
+    poll = select.poll()
+    poll.register(1, select.POLLHUP)
+    while not any(event & (select.POLLHUP | select.POLLERR) for _, event in poll.poll(0)):
+        time.sleep(0.5)
+    gone.set()
+
+
+def hook() -> int:
+    """Answer ExitPlanMode with the browser's decision.
+
+    Saying nothing leaves Claude Code's own prompt in charge. Accepting a plan
+    there does not open Poise's gate, so a failure here never approves one.
+    """
+    try:
+        payload = json.loads(sys.stdin.read())
+        given = payload["tool_input"]
+        text = given["plan"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return 0
+    if os.environ.get("POISE_GATE") == "0" or not isinstance(text, str) or not text.strip():
+        return 0
+    import capture_plan
+    import require_plan
+    again, gone = "call ExitPlanMode again", threading.Event()
+    threading.Thread(target=_watch_caller, args=(gone,), daemon=True).start()
+    try:
+        require_plan.link(str(payload.get("session_id") or "default"), capture_plan.slug_of(text))
+        result = review_text(text, "claude-code/plan-mode", again, gone)
+    except _review.Invalid as error:
+        result = {"status": "invalid", "feedback": [], "next": f"{error} Then {again}."}
+    except Exception as error:
+        print(f"POISE: the plan review could not be opened: {error}", file=sys.stderr)
+        return 0
+    for page in PAGES.values():
+        page.close()
+    if gone.is_set():
+        return 0
+    notes = "".join(f"\n- {item['quote'] or item['target']}: {item['comment']}" for item in result["feedback"])
+    reason = f"POISE PLAN REVIEW: {result['status']}. {result['next']}" + (f"\nFeedback:{notes}" if notes else "")
+    decision: dict = {"hookEventName": "PreToolUse", "permissionDecisionReason": reason, "permissionDecision": "deny"}
+    if result["status"] == "approved":
+        # The agent planned in its own file; tell it which one counts from here on.
+        decision.update(permissionDecision="allow", updatedInput=given, additionalContext=reason)
+    print(json.dumps({"hookSpecificOutput": decision}))
+    return 0
+
+
+# ── a person's terminal ──────────────────────────────────────────────────────
+
+def by_hand(name: str) -> int:
+    import require_plan
+    if any(os.environ.get(marker) for marker in require_plan.AGENT_MARKERS):
+        print("POISE: a review is opened by a person, in their own terminal. Agents call the review_plan tool.", file=sys.stderr)
+        return 2
+    plans = [path for path in _plans.live_plans() if _review.approval(path) != "approved"]
+    waiting = [path for path in plans if _review.load(path.stem).get("status") == "pending"]
+    try:
+        if name:
+            path = _review.plan_path(name)
+        elif len(waiting or plans) == 1:
+            path = (waiting or plans)[0]
+        else:
+            print("No plan is waiting for approval." if not plans else
+                  "Which plan? Run `make review name=<plan>` with one of:\n" + "\n".join(f"  {p.stem}" for p in waiting or plans))
+            return 0 if not plans else 1
+        state = _review.submit(path)
+        if state["status"] != "pending":
+            print(f"{path.name}: {state['status'].replace('_', ' ')}.")
+            return 0
+    except _review.Invalid as error:
+        print(f"POISE: {error}", file=sys.stderr)
+        return 1
+    page = Page(path.stem)
+    opened = open_browser(page.url)
+    print(f"{'Opened' if opened else 'Open'} this link to review {path.name}. It works while this command runs:\n\n  {page.url}\n")
+    if not opened:
+        print(f"On another machine, forward the port first: ssh -L {page.port}:127.0.0.1:{page.port} <this host>\n")
+    try:
+        while state.get("status") == "pending":
+            time.sleep(0.25)
+            state = _review.load(path.stem) or state
+    except KeyboardInterrupt:
+        print("\nClosed without a decision. Your comments are saved.")
+        return 130
+    page.close()
+    print(f"{path.name}: {state['status'].replace('_', ' ')}.")
+    return 0
+
+
+def main() -> int:
+    if "--open" in sys.argv:
+        rest = sys.argv[sys.argv.index("--open") + 1:]
+        return by_hand(rest[0] if rest else "")
+    if "--hook" in sys.argv:
+        return hook()
+    try:
+        return Mcp().serve()
+    except KeyboardInterrupt:  # how Claude Code ends a server
+        return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

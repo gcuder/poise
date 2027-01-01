@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# .claude/hooks/plan_review.sh — {{REPO_NAME}}
+#
+# PreToolUse hook on ExitPlanMode, present while `plan_gate.review` is on in
+# poise.json. Opens the plan in the browser and answers with the decision:
+# allow (no second prompt in the terminal), or deny with the comments as the
+# reason, so Claude revises the plan and presents it again.
+#
+# If it cannot run, it says nothing and Claude Code asks in the terminal. That
+# saves the plan but does not open the plan gate: only the browser does.
+
+PROJECT_DIR="${CLAUDE_PROJECT_DIR:-$PWD}"
+command -v python3 >/dev/null 2>&1 || exit 0
+python3 "$PROJECT_DIR/scripts/plan_review.py" --hook || true
+exit 0

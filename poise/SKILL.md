@@ -1,6 +1,6 @@
 ---
 name: poise
-version: "2.0.0"
+version: "2.1.0"
 description: >
   Keep coding agents on your project's rules. Poise reads your repository,
   writes its rules into AGENTS.md, and sets up hooks that check every edit,
@@ -315,7 +315,7 @@ Write the confirmed discovery into `<repo>/poise.json` (start from
     {"extensions": [".py"], "command": "ruff", "args": ["check", "{file}"]}
   ],
   "guard": {"dangerous": [], "secrets": []},
-  "plan_gate": {"threshold": 2, "stale_days": 30, "commit": "agent"},
+  "plan_gate": {"threshold": 2, "stale_days": 30, "commit": "agent", "review": false},
   "docs": {"frontmatter": true}
 }
 ```
@@ -328,6 +328,10 @@ what to do instead (the specific module or function) and where to read more
 `plan_gate.commit` decides what the commit-time gate does: `agent` (default)
 blocks commits made by a coding agent and only warns a person, `block` holds
 everyone to it, `off` disables it.
+
+`plan_gate.review` (default `false`) adds plan review in the browser: a plan
+opens the gate only after the user approves it on a local page. Offer it, and
+turn it on only if the user wants it. See **Plan review** below.
 
 ### 2.2 Run the generator
 
@@ -416,6 +420,37 @@ All four get the same behaviour from the same scripts:
 | Plan command | plan mode (saved automatically) | follows `WORKFLOW.md` | `/plan` | `/plan` |
 | End-of-turn reminders | ✓ | ✓ | ✓ | ✓ |
 
+#### Plan review (`plan_gate.review: true`)
+
+The agent submits its plan with one MCP tool, `review_plan`. The user's browser
+opens a page with the plan and its diagrams, where they comment on boxes,
+connections, steps and decisions, ask for changes, or approve. The agent gets
+the comments as the tool's result, revises, and submits again.
+
+- Diagrams are data: a fenced `poise-visual` JSON block inside the plan. The
+  page draws them. The tool's description tells the agent the format.
+- Approval is written to the plan's frontmatter (`review:` and `verified:`, with
+  the reviewer's git email) and is bound to the content. Ticking steps and
+  adding to the Decision log keep it; any other edit needs a new review.
+- No answer is not an approval. Comments and revisions are kept in `.poise/`
+  (gitignored), so a closed tab, a timeout or a killed session loses nothing.
+- Over SSH, or if no browser opens, the user runs `make review` in their own
+  terminal.
+- It runs on 127.0.0.1 with a secret link, only while an agent session or
+  `make review` is running. Like the gate, it enforces a workflow: an agent
+  with shell access could write the approval itself.
+
+To switch it on or off in an existing harness, set `plan_gate.review` in
+`poise.json` and run `poise.py upgrade`. Off removes its files and settings.
+Then tell the user the extra step for their agent:
+
+| Agent | Extra step | In plan mode |
+|---|---|---|
+| Claude Code | Approve the `poise` server from `.mcp.json` once; allow the tool when asked | Works: `ExitPlanMode` opens the page, and approving there skips the terminal prompt |
+| Codex | Review the changed hook in `/hooks` | Leave plan mode, then submit |
+| OpenCode | Restart OpenCode | Works from the plan agent |
+| Pi | `/reload` | Has none |
+
 Things the user must do, per agent. Say them in the handoff:
 
 - **Claude Code** — nothing; hooks load from `.claude/settings.json`.
@@ -440,6 +475,8 @@ Install the commit hooks:
 Run the checks (expect violations in existing code — they are useful signal):
   make check
 
+{{Only if plan_gate.review is on: Plans open in your browser for approval. Over SSH, run: make review}}
+
 Try it:
   - Start a fresh agent session: it opens with the POISE HARNESS BRIEF.
   - Ask for a change across three source files with no plan: the third edit
@@ -460,6 +497,7 @@ Update later: say "upgrade harness", or run poise.py upgrade.
 Commit the harness:
   git add poise.json poise.mk AGENTS.md docs/ scripts/ lefthook.yml Makefile .gitignore .gitattributes
   # plus tests/ (Python) and the agent directories: .claude/ .codex/ .opencode/ .pi/ WORKFLOW.md CLAUDE.md
+  # plus .mcp.json with Claude Code and plan review
   git commit -m "chore: add agent harness"
 
 Known limitations:

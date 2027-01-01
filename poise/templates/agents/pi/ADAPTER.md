@@ -59,6 +59,15 @@ rules, plan-gate thresholds) is read from `poise.json` at the repo root by the
 shared `scripts/*.py`. These files are managed: `poise.py upgrade` rewrites
 them, so change behaviour in `poise.json`, not here.
 
+## Plan review (`plan_gate.review: true`)
+
+The extension registers one MCP server with `pi.registerMcpServer()`, only while
+`scripts/plan_review.py` exists. Pi shows the tool as `mcp__poise__review_plan`.
+Nothing is written to your MCP settings. Run `/reload` after switching it on.
+The server reports progress every 10 seconds, which keeps Pi's time limit for a
+call from running out while you read. Pi has no plan mode: `/plan <task>` writes
+the plan and submits it.
+
 ## Known limitations
 
 - This is a workflow guard, **not a sandbox**. Arbitrary shell commands,
@@ -82,6 +91,10 @@ them, so change behaviour in `poise.json`, not here.
 Not verified in a live Pi session for this release: the test suite loads the
 extension through Pi's real extension runtime and drives every event, but no
 model-backed session was run.
+
+Plan review was run in Pi 1.4.0 itself, with a scripted stand-in for the model:
+a session killed mid-review and resumed with the comments kept, a wait of more than two
+minutes, changes requested, a second revision approved, then the edits.
 
 Upstream references: [extensions](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/extensions.md),
 [project trust](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/security.md),

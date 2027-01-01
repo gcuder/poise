@@ -44,7 +44,9 @@ DEFAULTS: dict = {
     "check_timeout_seconds": 120,
     # Extra command-guard patterns (regular expressions), added to the built-ins.
     "guard": {"dangerous": [], "secrets": []},
-    "plan_gate": {"threshold": 2, "stale_days": 30, "commit": "agent"},
+    # review: true — a plan opens the gate only once a person approved it in the
+    # browser. Run poise's `upgrade` after changing it: it adds or removes files.
+    "plan_gate": {"threshold": 2, "stale_days": 30, "commit": "agent", "review": False},
     # false: docs/ are plain Markdown; frontmatter is neither required nor checked.
     "docs": {"frontmatter": True},
 }

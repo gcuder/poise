@@ -14,6 +14,9 @@ What counts:
   - A plan opens the gate only while it is live: it has an unticked step and
     has changed within `plan_gate.stale_days`. A finished or forgotten file in
     active/ does not switch the gate off.
+  - With `plan_gate.review` on, the plan must also be approved in the browser,
+    as it stands now (see _review.py). A session that submitted a plan needs
+    that plan approved; one that submitted none may continue any approved plan.
 
 Two modes:
   --pretooluse   Edit-time gate. Reads the agent's PreToolUse JSON on stdin:
@@ -52,16 +55,65 @@ AGENT_MARKERS = ("POISE_AGENT", "CLAUDECODE", "CODEX_SANDBOX", "CODEX_SANDBOX_NE
                  "CODEX_THREAD_ID")
 
 
-def remediation() -> str:
+def remediation(session_id: str = "") -> str:
+    waiting = _unapproved(session_id)
+    if waiting:
+        return "\n".join([
+            "POISE PLAN GATE: this task is editing more than "
+            f"{PLAN_THRESHOLD} source files and its plan is not approved.",
+            *(f"{_plans._rel(path)}:{_plans.review_note(path)}" for path in waiting),
+            "Only the user can approve, in the browser page that tool opens. Never write `review:` into a plan "
+            "yourself. Ticking steps and adding to the Decision log keep an approval; other edits need a new one.",
+        ])
     lines = [
         f"POISE PLAN GATE: this task is editing more than {PLAN_THRESHOLD} source "
         "files with no live execution plan.",
         "Create docs/exec-plans/active/<slug>.md FIRST (enter plan mode / use your "
         "plan tool / run /plan), then work from it, checking off `- [ ]` steps.",
     ]
+    if _plans.review_enabled():
+        lines.append("Then call the `review_plan` tool with the plan's path and wait for the user's approval.")
     lines += [f"Not counted: {line}" for line in _plans.idle_plans()]
     lines.append("Writing the plan is not blocked, and tests do not count. Disable the gate with POISE_GATE=0.")
     return "\n".join(lines)
+
+
+def open_plans(session_id: str = "", committing: bool = False) -> list[Path]:
+    """The plans that open the gate for this session."""
+    plans = _plans.live_plans() + (_plans.finishing_plans() if committing else [])
+    if not plans or not _plans.review_enabled():
+        return plans
+    try:
+        import _review
+    except ImportError:  # switched on in poise.json, but the harness was not upgraded
+        return []
+    linked = _state(session_id)["plan"] if session_id else ""
+    own = [path for path in plans if path.stem == linked]
+    return [path for path in own or plans if _review.approval(path) == "approved"]
+
+
+def _unapproved(session_id: str) -> list[Path]:
+    """Live plans that would open the gate if they were approved."""
+    if not _plans.review_enabled():
+        return []
+    plans = _plans.live_plans()
+    linked = _state(session_id)["plan"] if session_id else ""
+    return [path for path in plans if path.stem == linked] or plans
+
+
+def link(session_id: str, slug: str) -> None:
+    """Remember which plan this session submitted for review."""
+    _save(session_id, {**_state(session_id), "plan": slug})
+
+
+def _link_review(payload: dict) -> None:
+    """A call to the review tool, seen by the same hook that gates edits."""
+    given = payload.get("tool_input") or {}
+    name = given.get("path")
+    if not isinstance(name, str) or not name.strip():
+        import capture_plan
+        name = capture_plan.slug_of(str(given.get("plan") or ""))
+    link(str(payload.get("session_id") or "default"), Path(name).stem)
 
 
 def _state_path(session_id: str) -> Path:
@@ -70,7 +122,8 @@ def _state_path(session_id: str) -> Path:
 
 
 def _state(session_id: str) -> dict:
-    """{"task": files counted since the last prompt, "session": every file counted}."""
+    """{"task": files counted since the last prompt, "session": every file
+    counted, "plan": the plan this session submitted for review, if any}."""
     try:
         data = json.loads(_state_path(session_id).read_text())
     except (OSError, ValueError):
@@ -79,7 +132,8 @@ def _state(session_id: str) -> dict:
         data = {"task": data, "session": data}
     if not isinstance(data, dict):
         data = {}
-    return {"task": list(data.get("task") or []), "session": list(data.get("session") or [])}
+    return {"task": list(data.get("task") or []), "session": list(data.get("session") or []),
+            "plan": str(data.get("plan") or "")}
 
 
 def _save(session_id: str, state: dict) -> None:
@@ -98,7 +152,7 @@ def new_task(session_id: str) -> None:
     """
     state = _state(session_id)
     if state["task"]:
-        _save(session_id, {"task": [], "session": state["session"]})
+        _save(session_id, {**state, "task": []})
 
 
 def _agent_edited(sources: list[str]) -> bool:
@@ -131,24 +185,28 @@ def pretooluse() -> int:
     except json.JSONDecodeError:
         payload = {}
 
-    sources = [str(path) for path in _source.hook_files(payload) if _source.is_source(path)]
-    if not sources or _plans.live_plans():
+    if str(payload.get("tool_name") or "").endswith("review_plan"):
+        _link_review(payload)
         return 0
 
     session_id = str(payload.get("session_id") or "default")
+    sources = [str(path) for path in _source.hook_files(payload) if _source.is_source(path)]
+    if not sources or open_plans(session_id):
+        return 0
+
     state = _state(session_id)
     seen = set(state["task"]) | set(sources)
-    _save(session_id, {"task": sorted(seen), "session": sorted(set(state["session"]) | seen)})
+    _save(session_id, {**state, "task": sorted(seen), "session": sorted(set(state["session"]) | seen)})
 
     if len(seen) > PLAN_THRESHOLD:
-        print(remediation(), file=sys.stderr)
+        print(remediation(session_id), file=sys.stderr)
         return 2
     return 0
 
 
 def staged() -> int:
     mode = os.environ.get("POISE_GATE_COMMIT") or str(GATE["commit"])
-    if mode == "off" or _plans.live_plans():
+    if mode == "off" or open_plans(committing=True):
         return 0
     try:
         out = subprocess.run(
@@ -164,7 +222,8 @@ def staged() -> int:
         print(remediation(), file=sys.stderr)
         return 1
     # A person committing by hand: say it, do not stop them.
-    print(f"POISE: this commit changes {len(sources)} source files with no live execution plan. "
+    lacking = "no approved execution plan" if _unapproved("") else "no live execution plan"
+    print(f"POISE: this commit changes {len(sources)} source files with {lacking}. "
           "Not blocked for a person; set plan_gate.commit to \"block\" in poise.json to enforce it.",
           file=sys.stderr)
     return 0
