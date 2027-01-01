@@ -13,7 +13,7 @@ test('installer supports Pi agent-dir override, paths with spaces, sync/status/u
   const codexDir = join(home, 'custom codex');
   const command = (target, ...args) => spawnSync('make', [target, ...args], {
     cwd: repo, encoding: 'utf8',
-    env: { ...process.env, HOME: home, CODEX_HOME: codexDir, PI_CODING_AGENT_DIR: piDir },
+    env: { ...process.env, HOME: home, ZDOTDIR: '', CODEX_HOME: codexDir, PI_CODING_AGENT_DIR: piDir },
   });
   const dests = [join(home, '.claude/skills/poise'), join(codexDir, 'skills/poise'), join(piDir, 'skills/poise')];
   const installed = command('install');
@@ -23,6 +23,7 @@ test('installer supports Pi agent-dir override, paths with spaces, sync/status/u
     await access(join(dest, 'scripts/poise.py'));
     await access(join(dest, 'templates/agents/pi/.pi/extensions/harness.ts.tmpl'));
   }
+  await access(join(home, '.local/bin/poise'));
   assert.match(command('install-check').stdout, /Pi[\s\S]*in sync/);
   // Install refuses if ANY target exists before writing another target.
   await rm(dests[0], { recursive: true });
@@ -35,7 +36,7 @@ test('installer supports Pi agent-dir override, paths with spaces, sync/status/u
   await mkdir(join(piDir, 'skills/unrelated'), { recursive: true });
   await writeFile(join(piDir, 'skills/unrelated/keep'), 'keep');
   assert.equal(command('uninstall', 'FORCE=1').status, 0);
-  for (const dest of dests) await assert.rejects(access(dest));
+  for (const dest of [...dests, join(home, '.local/bin/poise')]) await assert.rejects(access(dest));
   await access(join(piDir, 'skills/unrelated/keep'));
 });
 
@@ -44,7 +45,7 @@ test('install.sh installs without a clone, updates in place, and removes only it
   t.after(() => rm(home, { recursive: true, force: true }));
   const piDir = join(home, 'custom pi');
   const run = (...args) => spawnSync('sh', [join(repo, 'install.sh'), ...args], {
-    encoding: 'utf8', env: { ...process.env, HOME: home, CODEX_HOME: join(home, 'cx'), PI_CODING_AGENT_DIR: piDir, POISE_SRC: repo },
+    encoding: 'utf8', env: { ...process.env, HOME: home, ZDOTDIR: '', CODEX_HOME: join(home, 'cx'), PI_CODING_AGENT_DIR: piDir, POISE_SRC: repo },
   });
   const dests = [join(home, '.claude/skills/poise'), join(home, 'cx/skills/poise'), join(piDir, 'skills/poise')];
   const first = run();
@@ -76,4 +77,44 @@ test('install.sh installs without a clone, updates in place, and removes only it
   assert.equal(run('--uninstall').status, 0);
   for (const dest of dests) await assert.rejects(access(dest));
   await access(join(piDir, 'skills/unrelated/keep'));
+});
+
+test('install.sh installs the poise command, finds a Python, and sets up the PATH once', async (t) => {
+  const home = await mkdtemp(join(tmpdir(), 'poise command ')), bin = join(home, '.local/bin/poise'), elsewhere = join(home, 'elsewhere');
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const env = { ...process.env, HOME: home, ZDOTDIR: '', SHELL: '/bin/zsh', CODEX_HOME: '', PI_CODING_AGENT_DIR: '', XDG_CONFIG_HOME: '', POISE_SRC: repo, PYTHONPATH: '' };
+  const run = (extra = {}, ...args) => { const done = spawnSync('sh', [join(repo, 'install.sh'), ...args], { encoding: 'utf8', env: { ...env, ...extra } }); assert.equal(done.status, 0, done.stdout + done.stderr); return done.stdout; };
+  const profile = () => readFile(join(home, '.zshrc'), 'utf8').catch(() => '');
+  assert.match(run({ POISE_NO_PROFILE: '1' }), /is not on your PATH/);
+  assert.equal(await profile(), '');
+  await writeFile(join(home, '.zshrc'), 'alias ll=ls');
+  assert.match(run(), /Open a new terminal, then type poise/);
+  run();
+  assert.equal(await profile(), 'alias ll=ls\nexport PATH="$HOME/.local/bin:$PATH" # added by poise\n', 'once, and below what was there');
+  const on = { PATH: `${join(home, '.local/bin')}:${process.env.PATH}` };
+  assert.match(run(on), /\nType poise in any folder/);
+
+  // It works in any folder, whatever Python files are there, and reads the skill installed with it.
+  await mkdir(elsewhere);
+  await writeFile(join(elsewhere, 'json.py'), 'raise SystemExit("the wrong json")\n');
+  const poise = (args, extra = {}) => spawnSync('poise', args, { cwd: elsewhere, encoding: 'utf8', env: { ...env, ...on, ...extra } });
+  const version = /^version: "(.+)"$/m.exec(await readFile(join(repo, 'poise/SKILL.md'), 'utf8'))[1];
+  assert.equal(poise(['--version']).stdout, `poise ${version}\n`);
+  assert.match(poise(['doctor']).stderr, /generate harness for this repo/);
+  // macOS comes with an older python3: a newer one under its own name is used.
+  const tools = join(home, 'tools'), python = spawnSync('python3', ['-c', 'import sys; print(sys.executable)'], { encoding: 'utf8' }).stdout.trim();
+  await mkdir(tools);
+  await writeFile(join(tools, 'python3'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  const old = { PATH: `${join(home, '.local/bin')}:${tools}:/bin` };
+  await writeFile(join(tools, 'python3.12'), `#!/bin/sh\nexec "${python}" "$@"\n`, { mode: 0o755 });
+  assert.equal(poise(['--version'], old).stdout, `poise ${version}\n`);
+
+  // Another program with this name is left alone, by installing and by removing.
+  run({}, '--uninstall');
+  await assert.rejects(access(bin));
+  await assert.rejects(access(join(home, '.local/share/poise')));
+  await writeFile(bin, '#!/bin/sh\necho somebody else\n', { mode: 0o755 });
+  assert.match(run(on), /belongs to another program/);
+  run({}, '--uninstall');
+  assert.match(await readFile(bin, 'utf8'), /somebody else/);
 });

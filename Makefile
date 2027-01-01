@@ -9,6 +9,8 @@
 # Codex must be RESTARTED after install or sync — it reloads skill metadata
 # on launch only.
 #
+# It also installs the `poise` command into ~/.local/bin (see install.sh).
+#
 # No clone? `curl -fsSL https://raw.githubusercontent.com/gcuder/poise/main/install.sh | sh`
 # does the same copy. Claude Code can also install poise as a plugin.
 
@@ -31,7 +33,7 @@ help:
 	@echo "                       (refuses to overwrite unless FORCE=1)"
 	@echo "  make sync            re-copy after a git pull; clobbers without prompt"
 	@echo "  make install-check   report status of each install dir"
-	@echo "  make uninstall       remove all three install dirs (prompts unless FORCE=1)"
+	@echo "  make uninstall       remove the command and all three install dirs (prompts unless FORCE=1)"
 	@echo "  make dashboard repo=/path/to/project"
 	@echo "                       see your projects in your browser (repo= opens one)"
 	@echo "  make test            run generator, adapter, installer and dashboard tests (npm ci first)"
@@ -101,17 +103,14 @@ install-check:
 
 uninstall:
 	@if [ -z "$(FORCE)" ]; then \
-		printf "Remove %s, %s and %s? [y/N] " "$(CLAUDE_DEST)" "$(CODEX_DEST)" "$(PI_DEST)"; \
+		printf "Remove the poise command, %s, %s and %s? [y/N] " "$(CLAUDE_DEST)" "$(CODEX_DEST)" "$(PI_DEST)"; \
 		read ans; \
 		case "$$ans" in \
 			y|Y|yes|YES) ;; \
 			*) echo "Aborted."; exit 1 ;; \
 		esac; \
 	fi
-	@rm -rf "$(CLAUDE_DEST)" "$(CODEX_DEST)" "$(PI_DEST)"
-	@echo "✓ Removed $(CLAUDE_DEST)"
-	@echo "✓ Removed $(CODEX_DEST)"
-	@echo "✓ Removed $(PI_DEST)"
+	@CODEX_HOME="$(CODEX_HOME)" PI_CODING_AGENT_DIR="$(PI_CODING_AGENT_DIR)" sh install.sh --uninstall
 
 # Internal: replace each dest with a fresh copy of the source. Scoped to the
 # `poise/` subdir of each skills/ dir — never touches anything else.
@@ -122,6 +121,7 @@ _copy:
 	@cp -R "$(SKILL_SRC)" "$(CLAUDE_DEST)"
 	@cp -R "$(SKILL_SRC)" "$(CODEX_DEST)"
 	@cp -R "$(SKILL_SRC)" "$(PI_DEST)"
+	@POISE_SRC="$(CURDIR)" sh install.sh --command
 
 # The project to open. Without one, the dashboard shows all projects it knows.
 repo ?=
