@@ -11,8 +11,9 @@ whether the plan on disk is still the one that was approved.
              Ticking steps and adding to the Decision log do not change the
              digest; any other edit does, and the plan needs a new review.
   Session    .poise/reviews/<plan>/ (gitignored): state.json, one file per
-             submitted revision, and a lock held by the agent session that
-             owns the review. Nothing is lost when that session dies.
+             submitted revision and one with the comments on it, and a lock
+             held by the agent session that owns the review. Nothing is lost
+             when that session dies.
 
 The reviewer reads one document: the plan, with figures standing where they
 explain it. A figure is static HTML, CSS and SVG that the agent designs, in a
@@ -26,11 +27,13 @@ access to the repo can forge an approval.
 from __future__ import annotations
 
 import contextlib
+import difflib
 import hashlib
 import json
 import os
 import re
 import sys
+import time
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -45,6 +48,7 @@ import _plans  # noqa: E402
 
 MAX_FIGURE, MAX_FIGURE_WORDS, MAX_FIGURES, MIN_PARTS = 120_000, 90, 12, 2
 DRAWN = ("Summary", "Approach")  # sections that always need a figure
+EDITED = 0.4  # how alike two texts are when one is taken for an edit of the other
 MAX_PROSE_WORDS = 160  # in the sections that explain: Summary, Context and Approach together
 # A colour written out in a declaration or an SVG attribute, not a selector or a reference.
 COLOUR = re.compile(r":[^;{}]*?(#[0-9a-f]{3,8}\b|\b(?:rgb|hsl|oklch)a?\(|\b(?:white|black|gr[ae]y|red|green|blue)\b)[^;{}]*(?=[;}]|$)", re.I)
@@ -194,6 +198,40 @@ class Owner:
             handle.close()
 
 
+# ── a dashboard, if the person has one open ──────────────────────────────────
+#
+# It is a separate program and may not be there. The two only share files:
+#   .poise/dashboard                 touched while its page is on screen and free
+#                                    to show a plan, removed when it stops
+#   .poise/show.json                 the plan it is asked to show
+#   .poise/reviews/<plan>/watched    touched while it shows that plan's review
+
+def _fresh(path: Path, seconds: float) -> bool:
+    try:
+        return abs(time.time() - path.stat().st_mtime) < seconds
+    except OSError:
+        return False
+
+
+def dashboard_runs() -> bool:
+    return (_plans.project_dir() / ".poise" / "dashboard").exists()
+
+
+def watched(slug: str) -> bool:
+    return dashboard_runs() and _fresh(review_dir(slug) / "watched", 4)
+
+
+def ask_dashboard(slug: str) -> bool:
+    """Ask the open dashboard to show a review. False when nobody would see it there."""
+    home = _plans.project_dir() / ".poise"
+    if not _fresh(home / "dashboard", 5):
+        return False
+    scratch = home / f"show.{os.getpid()}.tmp"
+    scratch.write_text(json.dumps({"slug": slug, "at": time.time_ns()}))
+    os.replace(scratch, home / "show.json")
+    return True
+
+
 def plan_path(name: str) -> Path:
     """The active plan an agent or person names, by path, file name or slug."""
     active = _plans.active_dir().resolve()
@@ -232,16 +270,33 @@ def submit(path: Path) -> dict:
         again = state.get("status") == "approved" or (state.get("status") == "cancelled" and state.get("delivered"))
         if same and not again:
             return state
-        drafts = state.get("drafts") if state.get("status") == "pending" else None
+        before, drafts = state, state.get("drafts") if state.get("status") == "pending" else None
         revision = int(state.get("revision") or 0) + (0 if same else 1)
         state = {
             "plan": _plans._rel(path), "revision": revision, "digest": now, "status": "pending",
             "version": int(state.get("version") or 0) + 1, "submitted_at": _okf.now_iso(),
             "drafts": drafts or {"comments": [], "general": ""}, "feedback": [], "delivered": False,
         }
+        _keep_feedback(slug, before)
         (review_dir(slug) / f"r{revision}.md").write_text(text)
         _save(slug, state)
         return state
+
+
+def _feedback_on(slug: str, revision: int) -> list[dict]:
+    """What the reviewer said about an earlier revision."""
+    try:
+        said = json.loads((review_dir(slug) / f"r{revision}.json").read_text())
+    except (OSError, ValueError):
+        return []
+    return [item for item in said if isinstance(item, dict)] if isinstance(said, list) else []
+
+
+def _keep_feedback(slug: str, state: dict) -> None:
+    """Before a new round starts, so the next revision can be held against it."""
+    if state.get("feedback"):
+        said = _feedback_on(slug, state["revision"]) + state["feedback"]  # a cancelled revision can be reviewed twice
+        (review_dir(slug) / f"r{state['revision']}.json").write_text(json.dumps(said, indent=2, ensure_ascii=False))
 
 
 def delivered(slug: str) -> None:
@@ -550,8 +605,9 @@ def targets(text: str) -> dict[str, str]:
 def view(slug: str, revision: int = 0) -> dict:
     """All the page needs to show the review, or an earlier revision of the plan.
 
-    Blocks that were not in the revision before are marked, so a reader can go
-    straight to what the agent changed.
+    It is held against the revision before: new and edited blocks are marked,
+    an edited one carries what it said, each section lists what was removed,
+    and every comment on that revision says what became of its place.
     """
     state = load(slug)
     number = revision or state["revision"]
@@ -560,22 +616,128 @@ def view(slug: str, revision: int = 0) -> dict:
     for block in (block for section in sections if section["slug"] == "changes" for block in section["blocks"]):
         if block["kind"] == "item":
             block["files"], block["note"] = _files(block["text"])
-    before = review_dir(slug) / f"r{number - 1}.md"
-    if before.is_file():
-        known = {_signature(block) for section in outline(before.read_text()) for block in section["blocks"]}
-        rows = {tuple(row["cells"]) for section in outline(before.read_text()) for block in section["blocks"]
-                for row in block.get("rows", [])}
-        for block in (block for section in sections for block in section["blocks"]):
-            block["changed"] = _signature(block) not in known
-            for row in block.get("rows", []):
-                row["changed"] = tuple(row["cells"]) not in rows
+    earlier, answered = review_dir(slug) / f"r{number - 1}.md", []
+    if earlier.is_file():
+        before = outline(earlier.read_text())
+        moved = _compare(before, sections)
+        answered = [_answer(item, before, sections, moved) for item in _feedback_on(slug, number - 1)]
     meta = _okf.split(text)[0] or {}
     return {
         **{key: state.get(key) for key in ("plan", "revision", "digest", "status", "version", "feedback", "drafts", "submitted_at")},
         "shown": number, "title": str(meta.get("title") or _okf.first_title(_body(text)) or slug),
-        "repo": _plans.project_dir().name, "sections": sections,
+        "repo": _plans.project_dir().name, "sections": sections, "answered": answered,
         "open_questions": len(_plans.open_questions(_body(text))),
     }
+
+
+# ── one revision against the one before ──────────────────────────────────────
+
+def _units(section: dict) -> list[dict]:
+    """What is compared, and commented on, by itself: blocks, and the rows of tables."""
+    return [unit for block in section["blocks"] for unit in (block["rows"] if block["kind"] == "table" else [block])]
+
+
+def _words(unit: dict) -> str:
+    return " | ".join(unit["cells"]) if "cells" in unit else "\n".join([unit["text"], *unit.get("details", [])])
+
+
+def _edit(old: dict, new: dict) -> tuple[str, str]:
+    """An edited entry before and after. Details that stayed the same are left out."""
+    if old.get("kind") == "figure":
+        return "", ""
+    if old.get("details") and old["details"] == new.get("details"):
+        return old["text"], new["text"]
+    return _words(old), _words(new)
+
+
+def _alike(old: dict, new: dict) -> float:
+    """From 0 to 1. The same question in a table, or the same file, is the same entry."""
+    if old.get("kind") != new.get("kind"):
+        return 0
+    if old.get("kind") == "figure":
+        return 1
+    if "cells" in old and old["cells"][:1] == new["cells"][:1]:
+        return 1
+    named = [re.match(r"`([^`]+)`", _words(unit)) for unit in (old, new)]
+    if all(named) and named[0].group(1) == named[1].group(1):
+        return 1
+    return difflib.SequenceMatcher(None, _words(old), _words(new), autojunk=False).ratio()
+
+
+def _compare(before: list[dict], after: list[dict]) -> dict[str, dict]:
+    """Marks `after` with what is new, edited and gone. Returns each old entry's place in it, by id."""
+    moved: dict[str, dict] = {}
+    places: dict[str, list[dict]] = {}
+    for section in after:
+        for unit in _units(section):
+            places.setdefault(_signature(unit), []).append(unit)
+    known = {_signature(unit) for section in before for unit in _units(section)}
+    old = {section["slug"]: section for section in before}
+    for section in after:
+        fresh = [unit for unit in _units(section) if _signature(unit) not in known]
+        for unit in _units(section):
+            unit["changed"] = any(unit is other for other in fresh)
+        gone = []
+        for unit in _units(old.get(section["slug"], {"blocks": []})):
+            stays = places.get(_signature(unit))
+            if stays:
+                moved[unit["id"]] = next((place for place in stays if place["id"] == unit["id"]), stays[0])
+            else:
+                gone.append(unit)
+        pairs = sorted(((_alike(a, b), -n, -m, a, b) for n, a in enumerate(gone) for m, b in enumerate(fresh)),
+                       key=lambda pair: pair[:3], reverse=True)  # the best match first
+        for score, _, _, a, b in pairs:
+            if score >= EDITED and a["id"] not in moved and "was" not in b:
+                moved[a["id"]], b["was"] = b, _edit(a, b)[0]
+        section["removed"] = [_lost(unit) for unit in gone if unit["id"] not in moved]
+    left = {section["slug"] for section in after}
+    for section in before:
+        if section["slug"] not in left:
+            for unit in _units(section):
+                if _signature(unit) in places:
+                    moved[unit["id"]] = places[_signature(unit)][0]
+            lost = [_lost(unit) for unit in _units(section) if unit["id"] not in moved]
+            if lost:
+                after.append({"id": section["id"], "slug": section["slug"], "title": section["title"], "blocks": [], "removed": lost})
+    return moved
+
+
+def _lost(unit: dict) -> str:
+    return "A figure" if unit.get("kind") == "figure" else unit["text"] if unit.get("kind") == "step" else _words(unit)
+
+
+def _answer(item: dict, before: list[dict], after: list[dict], moved: dict[str, dict]) -> dict:
+    """A comment on the revision before, and whether the place it points at is `same`, `changed` or `removed`."""
+    target = str(item.get("target"))
+    out = {"target": target, "quote": item.get("quote") or "", "comment": item.get("comment") or "", "at": "", "now": "", "state": ""}
+    if target.startswith("part:"):
+        # A part is known by its name, and only its whole figure can be compared.
+        here, then = ([block["html"] for section in sections for block in section["blocks"]
+                       if block["kind"] == "figure" and target in _parts(block["html"])] for sections in (after, before))
+        return {**out, "state": "removed" if not here else "same" if set(then) <= set(here) else "changed", "at": target if here else ""}
+    if target.startswith("section:"):
+        old, new = (next((section for section in sections if section["id"] == target and section["blocks"]), None) for sections in (before, after))
+        same = old and new and [_signature(unit) for unit in _units(old)] == [_signature(unit) for unit in _units(new)]
+        return {**out, "state": "removed" if not new else "same" if same else "changed", "at": target if new else ""}
+    if target == "general":
+        return out
+    old = next((unit for section in before for unit in _units(section) if unit["id"] == target), None)
+    if old is None:
+        return out
+    new = moved.get(target)
+    if new is None:
+        return {**out, "state": "removed"}
+    if _signature(new) == _signature(old):
+        return {**out, "state": "same", "at": new["id"]}
+    was, now = _edit(old, new)
+    return {**out, "state": "changed", "at": new["id"], "quote": was or out["quote"], "now": now}
+
+
+def _parts(html: str) -> dict[str, str]:
+    figure = _Figure()
+    figure.feed(html)
+    figure.close()
+    return figure.parts
 
 
 def _files(text: str) -> tuple[list[dict], str]:
@@ -590,6 +752,5 @@ def _files(text: str) -> tuple[list[dict], str]:
             for path in re.findall(r"`([^`]+)`", found.group(1))], note
 
 
-def _signature(block: dict) -> str:
-    return json.dumps([block["kind"], block.get("text"), block.get("html"), block.get("details"),
-                       [row["cells"] for row in block.get("rows", [])]])
+def _signature(unit: dict) -> str:
+    return json.dumps([unit.get(key) for key in ("kind", "text", "html", "details", "cells")])

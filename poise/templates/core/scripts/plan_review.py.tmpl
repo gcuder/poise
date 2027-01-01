@@ -17,6 +17,9 @@ The page is served on 127.0.0.1, on a random port. Every request needs a token
 that exists only in this process and in the link given to the browser. The
 agent is never shown the link, and no tool can approve.
 
+If the person has the Poise dashboard on screen, the review opens there and not
+in a tab of its own.
+
 What a review is, and where it is kept, is _review.py's job.
 Standard library only. POISE_REVIEW_WAIT sets how many seconds a call waits.
 """
@@ -48,6 +51,7 @@ import _review  # noqa: E402
 # Below the limits the adapters set: Codex 30 min, Claude Code's idle limit 30 min.
 WAIT_SECONDS = float(os.environ.get("POISE_REVIEW_WAIT") or 1500)
 PROGRESS_SECONDS = 10
+SHOW_SECONDS = 10  # for an open dashboard to show the plan, before a tab opens instead
 MAX_POST = 1_000_000
 OWNER = _review.Owner()
 
@@ -245,10 +249,11 @@ def review(path: Path, again: str, stop: threading.Event, beat=None) -> dict:  #
         page = PAGES.get(slug)
         if page is None:
             page = PAGES[slug] = Page(slug)
-        if not page.has_tab() and not page.by_hand and not open_browser(page.url):
+        there = not page.has_tab() and in_dashboard(slug, stop)
+        if not there and not page.has_tab() and not page.by_hand and not open_browser(page.url):
             page.by_hand = True  # said once; the next call waits for `make review`
             return answer("pending", state, slug, again, "no_browser")
-        state = wait(slug, state, stop, beat)
+        state = wait(slug, state, stop, beat, page if there else None)
     status = state["status"]
     if status != "pending":
         _review.delivered(slug)
@@ -260,7 +265,21 @@ def review(path: Path, again: str, stop: threading.Event, beat=None) -> dict:  #
     return answer(status, state, slug, again)
 
 
-def wait(slug: str, state: dict, stop: threading.Event, beat=None) -> dict:  # noqa: ANN001
+def in_dashboard(slug: str, stop: threading.Event) -> bool:
+    """True once the person's open dashboard shows this review."""
+    if _review.watched(slug):
+        return True
+    if not _review.ask_dashboard(slug):
+        return False
+    until = time.monotonic() + SHOW_SECONDS
+    while time.monotonic() < until and not stop.wait(0.25):
+        if _review.watched(slug):
+            return True
+    return stop.is_set()
+
+
+def wait(slug: str, state: dict, stop: threading.Event, beat=None, spare: Page | None = None) -> dict:  # noqa: ANN001
+    """`spare`: the page to open if the dashboard that shows this review is stopped."""
     started = last = time.monotonic()
     while state.get("status") == "pending" and not stop.wait(0.25):
         now = time.monotonic()
@@ -269,6 +288,10 @@ def wait(slug: str, state: dict, stop: threading.Event, beat=None) -> dict:  # n
         if beat and now - last >= PROGRESS_SECONDS:
             last = now
             beat(int(now - started))
+        if spare and not _review.dashboard_runs():
+            if not spare.has_tab():
+                open_browser(spare.url)
+            spare = None
         state = _review.load(slug) or state
     return state
 

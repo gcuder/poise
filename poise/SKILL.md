@@ -427,7 +427,8 @@ opens it as one illustrated document: figures the agent designed for this change
 each in the section it explains, with text only where a picture cannot do it. The
 user clicks any part of a figure or any line to comment, asks for changes, or
 approves. The agent gets the comments as the tool's result, revises, and submits
-again; what changed is marked.
+again. The new revision marks what changed, shows what was removed, and says for
+each comment whether its place changed or is still the same.
 
 - A figure is static HTML, CSS and SVG in a fenced `poise-figure` block inside the
   plan. It runs no scripts and loads nothing. Every plan has the same look, in light
@@ -437,6 +438,8 @@ again; what changed is marked.
 - Approval is written to the plan's frontmatter (`review:` and `verified:`, with
   the reviewer's git email) and is bound to the content. Ticking steps and
   adding to the Decision log keep it; any other edit needs a new review.
+- If the user has the [dashboard](https://github.com/gcuder/poise/tree/main/dashboard)
+  on screen, the review opens there instead of in a tab of its own.
 - No answer is not an approval. Comments and revisions are kept in `.poise/`
   (gitignored), so a closed tab, a timeout or a killed session loses nothing.
 - Over SSH, or if no browser opens, the user runs `make review` in their own

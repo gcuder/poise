@@ -206,6 +206,52 @@ test('a plan is revised until the user approves it, and only then does the gate 
   assert.equal(await a.child.done, 0);
 });
 
+test('a new revision says what became of each comment, and shows what was edited and removed', async (t) => {
+  const w = await workspace(t), a = agent(w);
+  const steps = '- [ ] add the index\n  - done when: it exists\n- [ ] write the query\n- [ ] tidy up\n';
+  await w.put('docs/exec-plans/active/add-search.md', planText({ steps }) + '\n## Risks\n\n- The index is slow.\n');
+  const first = a.review({ path: 'add-search' }), page = reviewer(await w.nextLink(0));
+  assert.deepEqual((await page.view()).answered, []);
+  await page.decide('changes_requested', [
+    { target: 'step:1', comment: 'Which index?' }, { target: 'step:2', comment: 'Fine?' }, { target: 'step:3', comment: 'Drop this.' },
+    { target: 'part:query', comment: 'Async?' }, { target: 'part:before', comment: 'Show a name.' }, { target: 'decision:1', comment: 'Why?' },
+    { target: 'section:risks', comment: 'More?' }], 'Smaller.');
+  await first;
+
+  // The steps swap places, one is edited and one is dropped. A comment follows its text, not its number.
+  const next = planText({ steps: '- [ ] write the query\n- [ ] add the trigram index\n  - done when: it exists\n', visual: figure('', 'Orders endpoint') })
+    .replace('| No new service |', '| Already here |');
+  await w.put('docs/exec-plans/active/add-search.md', next);
+  const second = a.review({ path: 'add-search' });
+  while ((await page.view()).revision !== 2) await sleep(50);
+  const view = await page.view(), row = 'Where | Postgres | Already here | Elasticsearch';
+  assert.deepEqual(view.answered.map((item) => [item.target, item.comment, item.state, item.at, item.now]), [
+    ['step:1', 'Which index?', 'changed', 'step:2', 'add the trigram index'],
+    ['step:2', 'Fine?', 'same', 'step:1', ''],
+    ['step:3', 'Drop this.', 'removed', '', ''],
+    ['part:query', 'Async?', 'changed', 'part:query', ''],
+    ['part:before', 'Show a name.', 'same', 'part:before', ''],
+    ['decision:1', 'Why?', 'changed', 'decision:1', row],
+    ['section:risks', 'More?', 'removed', '', ''],
+    ['general', 'Smaller.', '', '', '']]);
+  const section = (slug) => view.sections.find((item) => item.slug === slug);
+  assert.deepEqual(section('steps').blocks.map((block) => [block.changed, block.was]), [[false, undefined], [true, 'add the index']]);
+  assert.deepEqual(section('steps').removed, ['tidy up']);
+  assert.deepEqual([section('risks').blocks, section('risks').removed], [[], ['The index is slow.']]);
+  assert.equal(section('decisions').blocks[0].rows[0].was, 'Where | Postgres | No new service | Elasticsearch');
+
+  // Each revision is held against the one before it, and an earlier one can still be opened.
+  await page.decide('changes_requested', [{ target: 'step:1', comment: 'Limit it.' }]);
+  await second;
+  await w.put('docs/exec-plans/active/add-search.md', next.replace('write the query', 'write the query, 50 rows at most'));
+  const third = a.review({ path: 'add-search' });
+  while ((await page.view()).revision !== 3) await sleep(50);
+  assert.deepEqual((await page.view()).answered.map((item) => [item.comment, item.state]), [['Limit it.', 'changed']]);
+  assert.equal((await page.call('/api/review?revision=2')).json().answered.length, 8);
+  await page.decide('approved');
+  assert.equal((await third).status, 'approved');
+});
+
 test('progress keeps an approval; a change to the design needs a new one', async (t) => {
   const w = await workspace(t);
   const approve = async () => {
