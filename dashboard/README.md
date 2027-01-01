@@ -12,7 +12,8 @@ See your [poise](../README.md) repositories in your browser: what they have to d
 It comes with poise. You need Python 3.10+ and nothing else:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/gcuder/poise/main/install.sh | sh
+curl -fsSLO https://raw.githubusercontent.com/gcuder/poise/2.3.0/install.sh
+sh install.sh
 ```
 
 Then, from any folder:
@@ -30,9 +31,9 @@ Two more commands look after the harness of the repository you are in, or of the
 | `poise doctor` | Lists what is missing, out of date or edited by hand. Changes nothing |
 | `poise upgrade` | Shows what a newer poise would change, and does it once you agree. `--dry-run` only shows it, `--yes` does not ask |
 
-They use the newest poise skill installed for your agents, so run poise's install line again to get a newer one. A harness from poise 1 is upgraded by your agent: say "upgrade harness".
+They use the newest poise skill installed for your agents, so get a newer one with the install lines of the newest release, in [poise's README](../README.md#quickstart). A harness from poise 1 is upgraded by your agent: say "upgrade harness".
 
-Run the install line again to update. From a clone, `make sync` installs your copy, and `make dashboard` runs it without installing.
+To update, run those install lines of the newest release. From a clone, `make sync` installs your copy, and `make dashboard` runs it without installing.
 
 Start it inside a repository with a harness, and that repository is added to the list.
 

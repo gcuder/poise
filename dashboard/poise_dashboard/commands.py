@@ -14,11 +14,14 @@ import subprocess
 import sys
 from pathlib import Path
 
+from . import __version__
 from .projects import locate
 
 ABOUT = {"doctor": "say what is missing or out of date in the harness of a repository",
          "upgrade": "bring the harness of a repository to the poise version your agents have"}
-INSTALL = "curl -fsSL https://raw.githubusercontent.com/gcuder/poise/main/install.sh | sh"
+# The installer of the release this command came with, downloaded and then run.
+INSTALL = f"curl -fsSLO https://raw.githubusercontent.com/gcuder/poise/{__version__}/install.sh\n  sh install.sh"
+NEWEST = "https://github.com/gcuder/poise#quickstart"
 
 
 def number(version: str) -> tuple[int, ...]:
@@ -73,7 +76,7 @@ def run(command: str, argv: list[str]) -> int:
         return refuse(f"the poise skill is not installed for any agent. Install it with:\n\n  {INSTALL}\n")
     version, skill = found[0]
     if number(harness_version(repo)) > number(version):
-        return refuse(f"this harness is {harness_version(repo)}, and the newest poise installed here is {version}. Update poise first:\n\n  {INSTALL}\n")
+        return refuse(f"this harness is {harness_version(repo)}, and the newest poise installed here is {version}. Update poise first, with the install lines of the newest release:\n\n  {NEWEST}\n")
 
     def generator(*more: str, quiet: bool = False) -> subprocess.CompletedProcess[str]:
         return subprocess.run([sys.executable, str(skill / "scripts/poise.py"), command, "--repo", str(repo), *more],

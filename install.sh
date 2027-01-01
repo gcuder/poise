@@ -1,7 +1,11 @@
 #!/bin/sh
 # poise installer — no clone needed.
 #
-#   curl -fsSL https://raw.githubusercontent.com/gcuder/poise/main/install.sh | sh
+#   curl -fsSLO https://raw.githubusercontent.com/gcuder/poise/2.3.0/install.sh
+#   sh install.sh
+#
+# It installs the release it was downloaded from (RELEASE below), never a moving branch,
+# unless you name one with POISE_REF.
 #
 # Installs the `poise` command (~/.local/bin/poise, its files in ~/.local/share/poise)
 # and copies the poise skill into each agent's skills directory:
@@ -9,10 +13,10 @@
 #   $CODEX_HOME/skills/poise                Codex   (default ~/.codex)
 #   $PI_CODING_AGENT_DIR/skills/poise       Pi      (default ~/.pi/agent)
 #
-# Run it again to update. Nothing but those `poise` files is replaced. If ~/.local/bin
+# Run a newer release's install.sh to update. Nothing but those `poise` files is replaced. If ~/.local/bin
 # is not on your PATH, one line in your shell's profile adds it.
 #
-#   POISE_REF=2.0.0 sh install.sh          install a tag or branch (default main)
+#   POISE_REF=main sh install.sh           install another tag, or a branch (default: RELEASE)
 #   POISE_SRC=/path/to/checkout sh install.sh   install from a local checkout
 #   POISE_NO_PROFILE=1 sh install.sh        leave the shell's profile alone
 #   sh install.sh --command                 only the command, without the skill
@@ -21,7 +25,9 @@
 set -eu
 
 REPO="gcuder/poise"
-REF="${POISE_REF:-main}"
+# The release this file belongs to. A test keeps it at the version in poise/SKILL.md.
+RELEASE="2.3.0"
+REF="${POISE_REF:-$RELEASE}"
 CLAUDE_DEST="$HOME/.claude/skills/poise"
 CODEX_DEST="${CODEX_HOME:-$HOME/.codex}/skills/poise"
 PI_DEST="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/skills/poise"
@@ -51,7 +57,9 @@ else
   command -v tar >/dev/null 2>&1 || { echo "poise: tar is required." >&2; exit 1; }
   WORK="$(mktemp -d)"
   echo "Downloading poise ($REF)..."
-  curl -fsSL "https://codeload.github.com/$REPO/tar.gz/$REF" | tar -xz -C "$WORK"
+  curl -fsSL "https://codeload.github.com/$REPO/tar.gz/$REF" -o "$WORK/poise.tar.gz" || {
+    echo "poise: '$REF' could not be downloaded from github.com/$REPO. Nothing was installed." >&2; exit 1; }
+  tar -xzf "$WORK/poise.tar.gz" -C "$WORK"
   SRC="$(find "$WORK" -mindepth 2 -maxdepth 2 -type d -name poise | head -n 1)"
 fi
 
