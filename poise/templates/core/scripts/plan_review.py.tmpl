@@ -96,6 +96,8 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         headers = {"Content-Type": kind, "Content-Length": str(len(body)), "Cache-Control": "no-store",
                    "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY"}
+        if self.close_connection:  # say so, or the browser sends its next request into a closed connection
+            headers["Connection"] = "close"
         for name, value in {**headers, **(extra or {})}.items():
             self.send_header(name, value)
         self.end_headers()
@@ -119,7 +121,8 @@ class _Handler(BaseHTTPRequestHandler):
             if self._allowed():
                 work()
             else:
-                self.close_connection = True  # a refused body is left unread
+                self.rfile.read(max(0, min(int(self.headers.get("Content-Length") or 0), MAX_POST)))
+                self.close_connection = True
                 self._json(403, {"error": "This link is not valid for the open review."})
         except _review.Conflict as error:
             self._json(409, {"error": str(error)})
