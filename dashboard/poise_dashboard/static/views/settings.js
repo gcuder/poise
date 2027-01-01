@@ -15,9 +15,12 @@ const clear = () => { edits.clear(); errors.clear(); };
 const AGENTS = [["claude-code", "Claude Code"], ["codex", "Codex"], ["opencode", "OpenCode"], ["pi", "Pi"]];
 const COMMANDS = [["run", "Run"], ["test", "Test"], ["lint", "Lint"], ["typecheck", "Check types"], ["format", "Format"], ["deploy", "Deploy"]];
 const KINDS = [["class", "Classes"], ["function", "Functions"], ["filename", "File names"]];
-const SLOP_GROUPS = [["evidence", "Evidence: untyped inputs, unchecked casts, swallowed exceptions"], ["correctness", "Correctness: code that misbehaves at runtime (Python)"], ["security", "Security (Python)"],
-  ["maintainability", "Maintainability (Python)"], ["readability", "Readability (Python)"], ["performance", "Performance (Python)"],
-  ["smells", "Code smells: long methods, large classes, duplicate code"], ["effect", "Effect services (TypeScript)"]];
+// slop-guard's rule groups: key, name, and what the group catches in which languages.
+const SLOP_GROUPS = [["evidence", "Evidence", "Untyped inputs and returns, unchecked casts, swallowed exceptions. Python, TypeScript and JavaScript."],
+  ["correctness", "Correctness", "Code that misbehaves at runtime: bare except, mutable defaults, shadowed builtins. Python."], ["security", "Security", "Calls to exec. Python."],
+  ["maintainability", "Maintainability", "global, wildcard imports, single-letter names. Python."], ["readability", "Readability", "Comparisons to None and True, loops that should be comprehensions. Python."],
+  ["performance", "Performance", "Membership tests against a list or tuple. Python."], ["smells", "Code smells", "Long methods and parameter lists, large classes, duplicate code. Python, TypeScript and JavaScript."],
+  ["effect", "Effect services", "Service constructors imported directly. TypeScript with Effect."]];
 const and = (list, word = "and") => list.join(", ").replace(/, ([^,]*)$/, ` ${word} $1`);
 
 // What can be set. A block is a heading with its fields; a list of rows is edited in a dialog, one row at a time.
@@ -47,7 +50,7 @@ const GROUPS = [["General", [
     { path: "style.component_rules", title: "Required code", add: "Add rule", none: "No required snippets configured.", over: "Required code", name: (row) => row.glob, text: (row) => `Must contain ${row.required}. ${row.hint ?? ""}`, blank: { glob: "", required: "", hint: "" },
       columns: [{ key: "glob", label: "In files" }, { key: "required", label: "Regular expression for the code they must contain" }, { key: "hint", label: "Message when it is missing" }] }] },
   { id: "slop", sign: "ban", title: "slop-guard", lede: "Rules against code that proves less than it could, for Python, TypeScript and JavaScript. Off until a group is enabled.", blocks: [
-    { title: "Rule groups", hint: "Every finding in an edited file is reported, old ones too. Start with the groups that find nothing.", fields: [{ path: "slop_guard.groups", kind: "several", label: "Rule groups", options: SLOP_GROUPS, bare: true }] },
+    { title: "Rule groups", hint: "Every finding in an edited file is reported, old ones too. Start with the groups that find nothing.", fields: [{ path: "slop_guard.groups", kind: "switches", label: "Rule groups", options: SLOP_GROUPS }] },
     { title: "Exceptions", fields: [{ path: "slop_guard.ignore", kind: "words", label: "Rules left out", hint: "Names of rules that are not checked.", placeholder: "no-runtime-isinstance" },
       { path: "slop_guard.tests", kind: "toggle", label: "Check test files", hint: "Tests are left out unless this is on." }], ways: [["#/quality?at=slop", "View slop-guard findings"]] }] }]],
 ["Agent workflow", [
@@ -229,7 +232,11 @@ export function settings({ repo, refresh, query }, id) {
     }
   }
   const beside = (field) => ["toggle", "choice", "number"].includes(field.kind);
-  const show = (field) => (field.bare || field.kind === "order" ? el("div", {}, control(field), wrong(field.path))
+  /** One switch per option, for a list that holds the options switched on, in the order they are offered. */
+  const switches = (field) => el("div", { class: "form" }, field.options.map(([key, name, hint]) => el("div", { class: "setting beside" }, el("div", { class: "about" }, el("p", { class: "name" }, name), hint && el("p", { class: "sub" }, hint)),
+    el("div", {}, el("input", { type: "checkbox", role: "switch", class: "switcher", checked: (now(field.path) ?? []).includes(key), disabled: locked, "aria-label": name,
+      onchange: (event) => { const on = now(field.path) ?? []; set(field.path, field.options.map(([other]) => other).filter((other) => (other === key ? event.target.checked : on.includes(other)))); } })))), wrong(field.path));
+  const show = (field) => (field.kind === "switches" ? switches(field) : field.bare || field.kind === "order" ? el("div", {}, control(field), wrong(field.path))
     : el("div", { class: `setting${beside(field) ? " beside" : field.side ? " side" : ""}` }, el("div", { class: "about" }, el("p", { class: "name" }, field.label), field.hint && el("p", { class: "sub" }, field.hint), beside(field) && wrong(field.path)), el("div", {}, control(field), !beside(field) && wrong(field.path))));
   function section(block) {
     const made = block.path && rows(block);

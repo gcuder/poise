@@ -60,7 +60,7 @@ The list is kept in `~/.config/poise/projects.json`. Taking a project off the li
 | **Decisions** | What is proposed, what is in effect, and what was superseded. A decision starts with what was decided and what not to do. The search also finds the smaller choices made in plans |
 | **Plans** | Progress of each plan. Review one, comment on any part of it, and approve it. The plans of every worktree are listed together, unless you pick one. A plan shows its steps first, and its scope, approach, file changes and history on pages of their own. It names the specs and decisions it belongs to |
 | **Docs** | Guides, references and every other document |
-| **Quality** | The boundary, style and docs checks, the largest files, and the gaps your team wrote down |
+| **Quality** | The boundary, style, slop-guard and docs checks, the largest files, and the gaps your team wrote down |
 | **Settings** | `poise.json` as a form, one page per subject. “View changes” shows the exact change before you save it |
 
 Pages follow the files: when your agent ticks off a step, the plan moves.

@@ -350,7 +350,7 @@ def slop_guard() -> dict:
 
 def _named(item: dict) -> dict:
     """The rule's name set as code, so the page does not take it for the start of a sentence."""
-    return {**item, "text": re.sub(r"^([a-z0-9-]+): ", r"`\1`: ", item["text"])}
+    return {**item, "text": re.sub(r"^([a-z0-9-]+): ", r"`\1` ", item["text"])}
 
 
 def quality() -> dict:
