@@ -45,7 +45,7 @@ function layers(quality, problem) {
 }
 
 function going(repo, active) {
-  const list = active.filter((plan) => !["stale", "finished"].includes(standing(plan).key));
+  const list = active.filter((plan) => !["stale", "finished", "copy"].includes(standing(plan).key));
   return section("plans", "Plans in progress", el("a", { href: "#/plans" }, "All plans"), list.length ? el("ul", { class: "rows" }, list.map((plan) => el("li", {}, el("a", { class: "plan", href: href(repo, plan.path) },
     el("div", { class: "line" }, el("b", {}, planDoc(repo, plan).title), state(plan)), track(plan),
     el("p", { class: "sub" }, steps(plan), progress(plan).next && [". Next: ", words(progress(plan).next, { repo, path: plan.path })]))))) : el("p", { class: "sub" }, `No plan is open. A task needs one when it edits more than ${plural(repo.config.plan_gate?.threshold ?? 2, "source file")}.`));

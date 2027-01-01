@@ -23,12 +23,18 @@ main:focus { outline: none; }
 
 #app { display: grid; grid-template-columns: 256px minmax(0, 1fr); height: 100%; }
 #main { overflow-y: auto; scrollbar-gutter: stable; }
-#bar { display: none; }
+#bar { display: none; } .home #app { grid-template-columns: minmax(0, 1fr); } .home #side { display: none; }
 
 /* ── the side: where you are, and every document. Quieter than the page. ── */
 #side { display: flex; flex-direction: column; gap: 14px; overflow-y: auto; padding: 16px 10px 12px; background: var(--side); font-size: 14px; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
 .repo { display: flex; align-items: center; gap: 9px; padding: 2px 8px; color: var(--ink); font-weight: 600; overflow-wrap: anywhere; }
 .repo:hover { text-decoration: none; }
+.chooser { position: relative; } .chooser summary { display: flex; align-items: center; gap: 9px; padding: 5px 8px; border-radius: 8px; cursor: pointer; list-style: none; } .chooser summary::-webkit-details-marker { display: none; }
+.chooser summary:hover, .chooser[open] summary { background: var(--hover); } .chooser summary > span:first-of-type { flex: 1; min-width: 0; } .chooser summary .icon { color: var(--ink-2); }
+.chooser b, .chooser small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.35; } .chooser b { font-weight: 600; } .chooser small { color: var(--ink-2); font-size: 12.5px; }
+.choices { position: absolute; z-index: 3; top: calc(100% + 5px); left: 0; right: 0; display: flex; flex-direction: column; gap: 10px; max-height: min(480px, 64vh); overflow-y: auto; padding: 8px 5px 5px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); box-shadow: 0 14px 40px -10px rgb(0 0 0 / .3); }
+.choices p { padding: 0 8px 2px; color: var(--ink-2); font-size: 12px; font-weight: 600; } .choices li span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.choices .all { padding: 8px 8px 6px; border-top: 1px solid var(--line); color: var(--ink); } .choices .all:hover { color: var(--accent); text-decoration: none; }
 .seek { display: flex; align-items: center; gap: 9px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink-2); text-align: left; }
 .seek:hover { border-color: var(--axis); }
 .seek span { flex: 1; }
@@ -132,7 +138,7 @@ dialog::backdrop { background: rgb(10 12 16 / .32); }
   #app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
   #bar { display: flex; align-items: center; justify-content: space-between; padding: 8px 10px; border-bottom: 1px solid var(--line); background: var(--side); } .tool { width: 38px; height: 38px; }
   #side { position: fixed; z-index: 8; inset: 55px auto 0 0; width: min(300px, 84vw); border-right: 1px solid var(--line); visibility: hidden; transform: translateX(-100%); transition: transform .18s ease-out, visibility .18s; }
-  #side > .repo { display: none; } .menu #side { visibility: visible; transform: none; box-shadow: 0 0 60px rgb(0 0 0 / .3); }
+  .home #app { grid-template-rows: auto minmax(0, 1fr); } .menu #side { visibility: visible; transform: none; box-shadow: 0 0 60px rgb(0 0 0 / .3); }
   .page { gap: 34px; padding: 30px 18px 100px; } h1 { font-size: 31px; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }

@@ -195,19 +195,42 @@ def review_of(path: Path) -> dict | None:
     except _review.Invalid:
         current = False
     return {"approval": _review.approval(path), "status": state.get("status", ""), "current": current,
-            "revision": state.get("revision", 0), "submitted_at": state.get("submitted_at", ""),
-            "rounds": rounds(path.stem, state)}
+            "revision": state.get("revision", 0), "submitted_at": state.get("submitted_at", "")}
+
+
+def brief(path: Path, active: bool) -> dict:
+    """Enough of a plan to say whose turn it is."""
+    meta, body = _okf.read(path)
+    return {"slug": path.stem, "path": rel(path), "title": text_of((meta or {}).get("title")) or _okf.first_title(body) or path.stem,
+            "active": active, "state": _plans.plan_state(path) if active else "completed", "completed_at": text_of((meta or {}).get("completed_at")),
+            "age_days": _plans.age_days(path) if active else 0, "steps": steps(body), "review": review_of(path)}
+
+
+def completed() -> list[Path]:
+    return [path for path in sorted((REPO / "docs" / "exec-plans" / "completed").glob("*.md")) if path.name not in _okf.RESERVED]
+
+
+def summary(given: dict) -> dict:
+    """What the lists over several worktrees say: the name, the open plans, and the finished ones
+    that are asked for by name, or else the latest."""
+    config, wanted = _config.load(), given.get("finished")
+    finished = [brief(path, False) for path in completed() if wanted is None or path.stem in wanted]
+    finished.sort(key=lambda plan: plan["completed_at"], reverse=True)
+    return {"name": text_of(config.get("repo_name")), "description": text_of(config.get("description")),
+            "plans": [brief(path, True) for path in _plans.iter_active_plans()], "finished": finished if wanted is not None else finished[:8]}
 
 
 def plan(path: Path, active: bool, commits: list[dict]) -> dict:
     meta, body = _okf.read(path)
+    said = brief(path, active)
+    if said["review"]:
+        import _review
+        said["review"]["rounds"] = rounds(path.stem, _review.load(path.stem))
     approved = (meta or {}).get("review")
     approved = approved if isinstance(approved, dict) and approved.get("status") == "approved" else {}
     names = {f"docs/exec-plans/{folder}/{path.name}" for folder in ("active", "completed")}
-    return {"slug": path.stem, "path": rel(path), "active": active, "state": _plans.plan_state(path) if active else "completed",
-            "age_days": _plans.age_days(path) if active else 0, "steps": steps(body),
-            "open_questions": _plans.open_questions(body), "missing": _plans.missing_sections(body) if active else [],
-            "review": review_of(path), "changes": planned(body, active),
+    return {**said, "open_questions": _plans.open_questions(body), "missing": _plans.missing_sections(body) if active else [],
+            "changes": planned(body, active),
             "approved": {"by": text_of(approved.get("by")), "at": text_of(approved.get("at")), "revision": approved.get("revision")} if approved else None,
             "commits": [{key: value for key, value in commit.items() if key != "files"} for commit in commits if names & set(commit["files"])]}
 
@@ -218,12 +241,11 @@ def repository() -> dict:
     paths = _okf.iter_markdown(_okf.docs_dir())
     if (REPO / "AGENTS.md").is_file():
         paths.insert(0, REPO / "AGENTS.md")
-    completed = REPO / "docs" / "exec-plans" / "completed"
     return {
         "config": _config.load(), "config_problem": _config.problem() or "", "required_sections": _plans.REQUIRED_SECTIONS,
         "documents": [document(path, last) for path in paths],
         "plans": [plan(path, True, commits) for path in _plans.iter_active_plans()]
-                 + [plan(path, False, commits) for path in sorted(completed.glob("*.md")) if path.name not in _okf.RESERVED],
+                 + [plan(path, False, commits) for path in completed()],
         "commits": commits[:12],
     }
 
@@ -283,7 +305,7 @@ def quality() -> dict:
     }
 
 
-# ── review and the door ──────────────────────────────────────────────────────
+# ── review ───────────────────────────────────────────────────────────────────
 
 def review(command: str, given: dict) -> dict:
     if not getattr(_plans, "review_enabled", bool)():
@@ -310,16 +332,11 @@ def review(command: str, given: dict) -> dict:
         return {"error": str(error), "status": 400}
 
 
-def markers() -> dict:
-    import require_plan
-    return {"markers": list(getattr(require_plan, "AGENT_MARKERS", ()))}
-
-
 def main() -> None:
     command, given = sys.argv[2], json.loads(sys.stdin.read() or "{}")
     out, sys.stdout = sys.stdout, sys.stderr  # nothing but the answer may reach stdout
-    simple = {"repository": repository, "quality": quality, "markers": markers}
-    answer = simple[command]() if command in simple else review(command, given)
+    simple = {"repository": repository, "quality": quality}
+    answer = simple[command]() if command in simple else summary(given) if command == "summary" else review(command, given)
     json.dump(answer, out, ensure_ascii=False)
 
 

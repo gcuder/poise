@@ -66,7 +66,7 @@ export function settings({ repo, refresh }) {
   async function check() {
     const mine = ++turn;
     let found = {};
-    try { if (edits.size) found = (await post("/api/settings/preview", { changes: changes() })).problems; } catch (error) { toast(error.message); }
+    try { if (edits.size) found = (await post("api/settings/preview", { changes: changes() })).problems; } catch (error) { toast(error.message); }
     if (mine !== turn) return;
     errors.clear();
     for (const [path, message] of Object.entries(found)) errors.set(path, message);
@@ -170,7 +170,7 @@ export function settings({ repo, refresh }) {
   }
   async function review() {
     let preview;
-    try { preview = await post("/api/settings/preview", { changes: changes() }); } catch (problem) { return toast(problem.message); }
+    try { preview = await post("api/settings/preview", { changes: changes() }); } catch (problem) { return toast(problem.message); }
     if (Object.keys(preview.problems).length) return check();
     const dialog = el("dialog", { class: "compare", "aria-labelledby": "compare", onclose: () => dialog.remove() }, el("h2", { id: "compare" }, "Save to poise.json"),
       el("pre", { class: "diff", tabIndex: 0 }, preview.diff.map((line) => el("span", { class: { "+": "added", "-": "removed", "@": "jump" }[line[0]] ?? "" }, line[0] === "@" ? "⋯" : line))),
@@ -182,7 +182,7 @@ export function settings({ repo, refresh }) {
   async function save(button, digest, dialog) {
     button.disabled = true;
     try {
-      const { upgrade } = await post("/api/settings", { changes: changes(), digest });
+      const { upgrade } = await post("api/settings", { changes: changes(), digest });
       edits.clear();
       dialog.close();
       toast(upgrade ? "Saved. Say “upgrade harness” to your agent to finish." : "Saved.");
@@ -193,8 +193,8 @@ export function settings({ repo, refresh }) {
   const redraw = () => { dispatchEvent(new Event("poise:redraw")); dispatchEvent(new HashChangeEvent("hashchange")); };
 
   const page = el("div", { class: "page reading settings", data: edits.size ? { live: "" } : {} }, el("article", {},
-    head("Settings", "The rules Poise enforces here. They are saved in poise.json."),
-    repo.view_only && el("p", { class: "notice" }, "An agent started this dashboard, so settings can only be read. Run poise-dashboard in your own terminal to change them."),
+    head("Settings", `The rules Poise enforces here. They are saved in poise.json${repo.worktree ? ` of this worktree, ${repo.branch || "which has no branch"}. Others get them when you merge it` : ""}.`),
+    repo.view_only && el("p", { class: "notice" }, "An agent started this dashboard, so settings can only be read. Run poise in your own terminal to change them."),
     repo.config_problem && el("p", { class: "notice" }, "poise.json cannot be read, so these are the defaults. Correct the file in your editor first."),
     SECTIONS.map((part) => section(part.id, part.title, null, el("div", { class: "form" }, part.fields.map((field) => el("div", { class: `setting is-${field.kind}` },
       el("div", { class: "label" }, el("span", { class: "strong" }, field.label), field.hint && el("p", { class: "sub" }, field.hint)), el("div", { class: "value" }, el("div", {}, control(field)), error(field.path))))))),

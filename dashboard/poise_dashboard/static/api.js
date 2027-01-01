@@ -5,6 +5,8 @@ if (given) {
   sessionStorage.setItem("poise-token", given[1]);
   history.replaceState(null, "", "#/");
 }
+/** The worktree this page is about, or "" on the page of all projects. Its answers are below its address. */
+export const here = /^\/p\/([^/]+)\/$/.exec(location.pathname)?.[1] ?? "";
 export const token = sessionStorage.getItem("poise-token") ?? "";
 
 async function ask(path, body) {
@@ -24,7 +26,7 @@ export const post = async (path, body) => (await ask(path, body)).json();
 
 const pictures = new Map();
 export function image(path) {
-  if (!pictures.has(path)) pictures.set(path, ask(`/api/image?path=${encodeURIComponent(path)}`).then((answer) => answer.blob()).then((blob) => URL.createObjectURL(blob)));
+  if (!pictures.has(path)) pictures.set(path, ask(`api/image?path=${encodeURIComponent(path)}`).then((answer) => answer.blob()).then((blob) => URL.createObjectURL(blob)));
   return pictures.get(path);
 }
 
@@ -32,6 +34,6 @@ export function image(path) {
 let kit = "";
 export const sheets = () => kit;
 export async function loadSheets() {
-  const texts = await Promise.all(["fonts.css", "kit.css"].map((name) => fetch(name).then((answer) => answer.text())));
+  const texts = await Promise.all(["fonts.css", "kit.css"].map((name) => fetch(`/${name}`).then((answer) => answer.text())));
   kit = texts.map((text) => `<style>${text}</style>`).join("");
 }

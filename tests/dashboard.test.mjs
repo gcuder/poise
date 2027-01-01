@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, writeFile, rm, realpath, utimes } from 'node:fs/promises';
+import { cp, mkdtemp, mkdir, readFile, writeFile, rm, realpath, utimes } from 'node:fs/promises';
 import { spawn, spawnSync } from 'node:child_process';
 import { request } from 'node:http';
 import { dirname, join } from 'node:path';
@@ -63,17 +63,17 @@ async function workspace(t, config = {}) {
   const children = new Set();
   t.after(async () => {
     for (const child of children) child.kill('SIGKILL');
-    await rm(root, { recursive: true, force: true, maxRetries: 3 });
+    for (const path of [root, `${root}.config`, `${root}.trees`]) await rm(path, { recursive: true, force: true, maxRetries: 3 });
   });
   await generate(root, { plan_gate: { review: true }, ...config });
   const put = async (path, content) => {
     await mkdir(dirname(join(root, path)), { recursive: true });
     await writeFile(join(root, path), content);
   };
-  const env = { ...process.env, PYTHONPATH: join(repo, 'dashboard'), PYTHONDONTWRITEBYTECODE: '1' };
+  const env = { ...process.env, XDG_CONFIG_HOME: `${root}.config`, PYTHONPATH: join(repo, 'dashboard'), PYTHONDONTWRITEBYTECODE: '1' };
   for (const name of MARKERS) delete env[name];
-  const start = async (extra = {}) => {
-    const child = spawn('python3', ['-m', 'poise_dashboard', root, '--no-browser'], { cwd: tmpdir(), env: { ...env, ...extra } });
+  const start = async (extra = {}, args = [root]) => {
+    const child = spawn('python3', ['-m', 'poise_dashboard', ...args, '--no-browser'], { cwd: dirname(root), env: { ...env, ...extra } });
     children.add(child);
     let text = '', errors = '';
     child.stderr.on('data', (chunk) => { errors += chunk; });
@@ -81,10 +81,10 @@ async function workspace(t, config = {}) {
       child.stdout.on('data', (chunk) => { text += chunk; const found = /http:\S+/.exec(text); if (found && text.includes('Ctrl-C')) done(found[0]); });
       child.on('close', () => fail(new Error(`the dashboard ended: ${errors}`)));
     });
-    const url = new URL(link), token = url.hash.slice(1);
+    const url = new URL(link), token = url.hash.slice(1), at = url.pathname;
     const call = (path, body, headers = {}) => new Promise((done, fail) => {
       const data = body && JSON.stringify(body);
-      const req = request({ host: '127.0.0.1', port: url.port, path, method: body ? 'POST' : 'GET',
+      const req = request({ host: '127.0.0.1', port: url.port, path: path.startsWith('/') ? path : at + path, method: body ? 'POST' : 'GET',
         headers: { 'X-Poise-Token': token, ...(data && { 'Content-Length': Buffer.byteLength(data) }), ...headers } }, (res) => {
         const parts = [];
         res.on('data', (chunk) => parts.push(chunk));
@@ -97,38 +97,44 @@ async function workspace(t, config = {}) {
       req.end(data);
     });
     const stop = () => new Promise((done) => { child.on('exit', done); child.kill('SIGTERM'); });
-    return { call, text, port: url.port, stop };
+    return { call, text, at, port: url.port, stop };
   };
-  return { root, put, env, start, config: async () => JSON.parse(await readFile(join(root, 'poise.json'), 'utf8')) };
+  const git = (cwd, ...args) => {
+    const done = spawnSync('git', ['-c', 'user.name=Mara', '-c', 'user.email=mara@example.com', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], { cwd, encoding: 'utf8' });
+    assert.equal(done.status, 0, done.stderr);
+    return done.stdout;
+  };
+  return { root, put, env, start, git, config: async () => JSON.parse(await readFile(join(root, 'poise.json'), 'utf8')) };
 }
 
 test('dashboard: only its own page with the link gets answers', async (t) => {
   const w = await workspace(t), { call, port } = await w.start();
-  for (const path of ['/api/stamp', '/api/repository', '/api/quality', '/api/image?path=a.png', '/review/add-search/api/review'])
+  for (const path of ['/api/projects', 'api/repository', 'api/quality', 'api/image?path=a.png', 'review/add-search/api/review'])
     assert.equal((await call(path, undefined, { 'X-Poise-Token': 'wrong' })).status, 403, path);
-  assert.equal((await call('/api/settings', { changes: [] }, { 'X-Poise-Token': '' })).status, 403);
+  assert.equal((await call('api/settings', { changes: [] }, { 'X-Poise-Token': '' })).status, 403);
   assert.equal((await call('/', undefined, { Host: `evil.example:${port}` })).status, 403);
-  assert.equal((await call('/api/stamp', undefined, { Origin: 'https://evil.example' })).status, 403);
+  assert.equal((await call('/api/projects', undefined, { Origin: 'https://evil.example' })).status, 403);
   const page = await call('/', undefined, { 'X-Poise-Token': '' });
   assert.equal(page.status, 200);
   assert.match(page.headers['content-security-policy'], /default-src 'none'; script-src 'self'/);
   // Pictures from the repository, and nothing else from it or around it.
   await w.put('docs/shot.png', 'picture');
   await w.put('.env', 'SECRET=1');
-  assert.equal((await call('/api/image?path=docs/shot.png')).text, 'picture');
-  for (const path of ['/api/image?path=.env', '/api/image?path=../../etc/passwd', '/api/image?path=/etc/passwd', '/../server.py', '/%2e%2e/server.py', '/review/%2e%2e/api/review'])
+  assert.equal((await call('api/image?path=docs/shot.png')).text, 'picture');
+  for (const path of ['api/image?path=.env', 'api/image?path=../../etc/passwd', 'api/image?path=/etc/passwd', '/../server.py', '/%2e%2e/server.py', 'review/%2e%2e/api/review'])
     assert.notEqual((await call(path)).status, 200, path);
 });
 
 test('dashboard: documents, plans and findings are what the harness reports', async (t) => {
   const w = await workspace(t), { call } = await w.start();
-  const before = (await call('/api/stamp')).json.stamp;
+  const stamp = async () => (await call('/api/projects')).json.projects[0].checkouts[0].stamp, before = await stamp();
   await w.put('app/db/models.py', 'from app.api import routes\nprint("x")\n');
   await w.put('app/services/pay.py', 'from app.db import models\n');
   await w.put('docs/exec-plans/active/add-search.md', PLAN);
   await w.put('docs/references/broken.md', '---\ntype: Reference\ntitle: Broken\ndescription: A page.\n---\n\nSee [gone](gone.md).\n');
-  const seen = (await call('/api/repository')).json, checks = (await call('/api/quality')).json;
+  const seen = (await call('api/repository')).json, checks = (await call('api/quality')).json;
   assert.notEqual(seen.stamp, before);
+  assert.equal(await stamp(), seen.stamp);
   assert.equal(seen.view_only, false);
   const plan = seen.plans.find((item) => item.slug === 'add-search');
   assert.deepEqual(plan.steps.map((step) => step.done), [true, false]);
@@ -145,7 +151,7 @@ test('dashboard: documents, plans and findings are what the harness reports', as
 
 test('dashboard: a setting is checked, compared, and saved only if the file is still the same', async (t) => {
   const w = await workspace(t, { own_key: { kept: true } }), { call } = await w.start();
-  const look = async (...changes) => (await call('/api/settings/preview', { changes })).json;
+  const look = async (...changes) => (await call('api/settings/preview', { changes })).json;
   const lines = { path: 'style.max_file_lines', value: 250 };
 
   const preview = await look(lines);
@@ -155,26 +161,26 @@ test('dashboard: a setting is checked, compared, and saved only if the file is s
   assert.equal((await look({ path: 'plan_gate.review', value: false })).upgrade, true);
   assert.equal((await w.config()).style.max_file_lines, 400, 'a preview writes nothing');
 
-  assert.equal((await call('/api/settings', { changes: [lines], digest: preview.digest })).status, 200);
+  assert.equal((await call('api/settings', { changes: [lines], digest: preview.digest })).status, 200);
   const saved = await w.config();
   assert.equal(saved.style.max_file_lines, 250);
   assert.deepEqual(saved.own_key, { kept: true });
   // The comparison is now old.
-  assert.equal((await call('/api/settings', { changes: [lines], digest: preview.digest })).status, 409);
+  assert.equal((await call('api/settings', { changes: [lines], digest: preview.digest })).status, 409);
 
   const invalid = await look({ path: 'layers', value: ['services', 'api'] });
   assert.deepEqual(Object.keys(invalid.problems), ['restricted_packages.0.allowed_layers']);
-  assert.equal((await call('/api/settings', { changes: [{ path: 'layers', value: ['services', 'api'] }], digest: invalid.digest })).status, 400);
-  assert.equal((await call('/api/settings/preview', { changes: [{ path: 'poise_version', value: '9' }] })).status, 400);
-  assert.equal((await call('/api/settings', [1])).status, 400);
+  assert.equal((await call('api/settings', { changes: [{ path: 'layers', value: ['services', 'api'] }], digest: invalid.digest })).status, 400);
+  assert.equal((await call('api/settings/preview', { changes: [{ path: 'poise_version', value: '9' }] })).status, 400);
+  assert.equal((await call('api/settings', [1])).status, 400);
   assert.deepEqual(await w.config(), saved);
 
   // A gap that was there before does not stand in the way of another setting.
   await writeFile(join(w.root, 'poise.json'), JSON.stringify({ ...saved, forbidden_packages: [{ package: 'x' }] }));
   assert.deepEqual((await look({ path: 'plan_gate.threshold', value: 3 })).problems, {});
   await writeFile(join(w.root, 'poise.json'), '{ broken');
-  assert.equal((await call('/api/settings/preview', { changes: [lines] })).status, 409);
-  assert.ok((await call('/api/repository')).json.config_problem);
+  assert.equal((await call('api/settings/preview', { changes: [lines] })).status, 409);
+  assert.ok((await call('api/repository')).json.config_problem);
 });
 
 test('dashboard: what the settings page accepts, poise accepts', async (t) => {
@@ -196,7 +202,7 @@ print(json.dumps([[bool(poise.problems(c)), bool(settings.problems(c))] for c in
 test('dashboard: a plan is sent, commented and approved like in the review tab', async (t) => {
   const w = await workspace(t), { call } = await w.start();
   await w.put('docs/exec-plans/active/add-search.md', PLAN);
-  const at = '/review/add-search/';
+  const at = 'review/add-search/';
   assert.equal((await call(`${at}api/review`)).status, 404);
   assert.equal((await call(`${at}api/submit`, { again: true })).status, 200);
   const page = await call(at);
@@ -205,7 +211,7 @@ test('dashboard: a plan is sent, commented and approved like in the review tab',
   const view = (await call(`${at}api/review`)).json;
   assert.equal((await call(`${at}api/decide`, { digest: 'old', decision: 'approved', comments: [], general: '' })).status, 409);
   assert.equal((await call(`${at}api/decide`, { digest: view.digest, decision: 'approved', comments: [], general: '' })).status, 200);
-  const [plan] = (await call('/api/repository')).json.plans;
+  const [plan] = (await call('api/repository')).json.plans;
   assert.equal(plan.review.approval, 'approved');
 });
 
@@ -218,7 +224,7 @@ test('dashboard: a plan shows the files it changes, by layer', async (t) => {
   await w.put('docs/exec-plans/active/partly.md', list('Mostly small things.\n\n- `app/db/models.py`: add a column\n- Tidy the `README.md`\n- `../outside.py`: no\n- `make test`: no'));
   await w.put('docs/exec-plans/active/none.md', PLAN);
   await w.put('docs/exec-plans/completed/done.md', list('- `app/db/gone.py`: add a column\n- `app/db/made.py`: new'));
-  const { plans } = (await call('/api/repository')).json, of = (slug) => plans.find((plan) => plan.slug === slug).changes;
+  const { plans } = (await call('api/repository')).json, of = (slug) => plans.find((plan) => plan.slug === slug).changes;
   assert.deepEqual(of('whole').files.map(({ path, state, home }) => [path, state, home]), [['app/db/models.py', 'changed', 'db'], ['app/services/find.py', 'new', 'services'],
     ['tests/test_find.py', 'new', null], ['app/db/old.py', 'removed', 'db'], ['app/api/find.py', 'new', 'api']]);
   assert.equal(of('whole').files[0].note, 'add a column; the new one is `word`');
@@ -232,9 +238,9 @@ test('dashboard: a plan shows the files it changes, by layer', async (t) => {
 
 test('dashboard: a plan keeps its review rounds, approval and commits after it is completed', async (t) => {
   const w = await workspace(t), { call } = await w.start();
-  const git = (...args) => { const done = spawnSync('git', ['-c', 'user.name=Mara', '-c', 'user.email=mara@example.com', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], { cwd: w.root, encoding: 'utf8' }); assert.equal(done.status, 0, done.stderr); };
-  const active = 'docs/exec-plans/active/add-search.md', completed = 'docs/exec-plans/completed/add-search.md', at = '/review/add-search/';
-  const plan = async () => (await call('/api/repository')).json.plans.find((item) => item.slug === 'add-search');
+  const git = (...args) => w.git(w.root, ...args);
+  const active = 'docs/exec-plans/active/add-search.md', completed = 'docs/exec-plans/completed/add-search.md', at = 'review/add-search/';
+  const plan = async () => (await call('api/repository')).json.plans.find((item) => item.slug === 'add-search');
   git('init', '-q');
   await w.put(active, PLAN);
   await w.put('app/db/find.py', 'x = 1\n');
@@ -277,10 +283,10 @@ test('dashboard: decisions are read from the plans', () => {
 });
 
 // An agent's MCP server, with a browser that only writes down the links it is given.
-async function submit(w, t) {
-  const links = join(w.root, '.poise/links'), browser = join(w.root, 'browser.sh');
+async function submit(w, t, root = w.root) {
+  const links = join(root, '.poise/links'), browser = join(root, 'browser.sh');
   await writeFile(browser, `#!/bin/sh\nprintf '%s\\n' "$1" >> "${links}"\n`, { mode: 0o755 });
-  const child = spawn('python3', [join(w.root, 'scripts/plan_review.py')], { cwd: w.root, env: { ...w.env, BROWSER: `"${browser}" %s`, POISE_REVIEW_WAIT: '25' } });
+  const child = spawn('python3', [join(root, 'scripts/plan_review.py')], { cwd: root, env: { ...w.env, BROWSER: `"${browser}" %s`, POISE_REVIEW_WAIT: '25' } });
   t.after(() => child.kill('SIGKILL'));
   child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'review_plan', arguments: { path: 'add-search' } } })}\n`);
   const answer = new Promise((done) => { let text = ''; child.stdout.on('data', (chunk) => { text += chunk; if (text.includes('\n')) done(JSON.parse(JSON.parse(text).result.content[0].text)); }); });
@@ -294,14 +300,14 @@ const until = async (what, check) => {
 test('dashboard: an open dashboard shows the plan an agent submits, and no second tab opens', async (t) => {
   const w = await workspace(t), { call, stop } = await w.start();
   await w.put('docs/exec-plans/active/add-search.md', PLAN);
-  assert.equal((await call('/api/stamp?free=1')).json.show, null);
+  assert.equal((await call('/api/projects?free=1')).json.show, null);
   const agent = await submit(w, t);
-  const show = await until('the request', async () => (await call('/api/stamp?free=1')).json.show);
+  const show = await until('the request', async () => (await call('/api/projects?free=1')).json.show);
   assert.equal(show.slug, 'add-search');
-  const { version, digest } = (await call('/review/add-search/api/review')).json;
-  const following = call(`/review/add-search/api/wait?version=${version}`); // as the page does while it is open
+  const { version, digest } = (await call('review/add-search/api/review')).json;
+  const following = call(`review/add-search/api/wait?version=${version}`); // as the page does while it is open
   await new Promise((done) => setTimeout(done, 1000));
-  await call('/review/add-search/api/decide', { digest, decision: 'approved', comments: [], general: '' });
+  await call('review/add-search/api/decide', { digest, decision: 'approved', comments: [], general: '' });
   await following;
   assert.equal((await agent.answer).status, 'approved');
   assert.deepEqual(await agent.links(), []);
@@ -314,25 +320,25 @@ test('dashboard: a tab opens as before when the dashboard is hidden, view only, 
     async () => { // running, but its page never said that it is on screen
       const w = await workspace(t), { call } = await w.start();
       await w.put('docs/exec-plans/active/add-search.md', PLAN);
-      await call('/api/stamp');
+      await call('/api/projects');
       const agent = await submit(w, t);
       await until('a tab', async () => (await agent.links()).length);
     },
     async () => {
       const w = await workspace(t), { call } = await w.start({ CLAUDECODE: '1' });
       await w.put('docs/exec-plans/active/add-search.md', PLAN);
-      await call('/api/stamp?free=1');
+      await call('/api/projects?free=1');
       const agent = await submit(w, t);
       await until('a tab', async () => (await agent.links()).length);
     },
     async () => {
       const w = await workspace(t), { call, stop } = await w.start();
       await w.put('docs/exec-plans/active/add-search.md', PLAN);
-      await call('/api/stamp?free=1');
+      await call('/api/projects?free=1');
       const agent = await submit(w, t);
-      await until('the request', async () => (await call('/api/stamp?free=1')).json.show);
-      const { version } = (await call('/review/add-search/api/review')).json;
-      call(`/review/add-search/api/wait?version=${version}`).catch(() => {}); // ends with the server
+      await until('the request', async () => (await call('/api/projects?free=1')).json.show);
+      const { version } = (await call('review/add-search/api/review')).json;
+      call(`review/add-search/api/wait?version=${version}`).catch(() => {}); // ends with the server
       await new Promise((done) => setTimeout(done, 1000));
       assert.deepEqual(await agent.links(), []);
       await stop();
@@ -345,19 +351,180 @@ test('dashboard: started by an agent, it only shows things', async (t) => {
   const w = await workspace(t), { call, text } = await w.start({ CLAUDECODE: '1' });
   await w.put('docs/exec-plans/active/add-search.md', PLAN);
   assert.match(text, /view only/);
-  assert.equal((await call('/api/repository')).json.view_only, true);
-  const change = { changes: [{ path: 'plan_gate.review', value: false }] }, { digest } = (await call('/api/settings/preview', change)).json;
-  assert.equal((await call('/api/settings', { ...change, digest })).status, 403);
-  for (const action of ['submit', 'draft', 'decide']) assert.equal((await call(`/review/add-search/api/${action}`, { decision: 'approved' })).status, 403);
+  assert.equal((await call('api/repository')).json.view_only, true);
+  const change = { changes: [{ path: 'plan_gate.review', value: false }] }, { digest } = (await call('api/settings/preview', change)).json;
+  assert.equal((await call('api/settings', { ...change, digest })).status, 403);
+  for (const action of ['submit', 'draft', 'decide']) assert.equal((await call(`review/add-search/api/${action}`, { decision: 'approved' })).status, 403);
   assert.equal((await w.config()).plan_gate.review, true);
 });
 
+test('dashboard: a worktree shows up by itself, with the plans that are its own', async (t) => {
+  const w = await workspace(t), { call, at } = await w.start(), tree = `${w.root}.trees/gift cards`, active = 'docs/exec-plans/active';
+  for (const name of ['left-alone', 'worked-on', 'sent-here']) await w.put(`${active}/${name}.md`, PLAN);
+  w.git(w.root, 'init', '-q', '-b', 'main'); w.git(w.root, 'add', '-A'); w.git(w.root, 'commit', '-qm', 'feat: the plans');
+  const project = async () => { const { projects } = (await call('/api/projects?wait=1&free=1')).json; assert.equal(projects.length, 1); return projects[0]; };
+  w.git(w.root, 'worktree', 'add', '-q', '-b', 'feature/gift-cards', tree);
+  const [main, found] = await until('the worktree', async () => { const { checkouts } = await project(); return checkouts.length === 2 && checkouts; });
+  assert.equal(at, `/p/${main.id}/`);
+  assert.deepEqual([main.main, main.branch, main.harness, main.plans.length], [true, 'main', true, 3]);
+  assert.deepEqual([found.main, found.branch, found.folder, found.path, found.harness, found.plans], [false, 'feature/gift-cards', 'gift cards', await realpath(tree), true, []]);
+
+  // A plan is its own once somebody changes, writes or submits one there.
+  const text = await readFile(join(tree, active, 'worked-on.md'), 'utf8');
+  await writeFile(join(tree, active, 'worked-on.md'), text.replace('- [ ] two', '- [x] two'));
+  await writeFile(join(tree, active, 'written-here.md'), PLAN);
+  assert.equal((await call(`/p/${found.id}/review/sent-here/api/submit`, { again: true })).status, 200);
+  const own = async () => (await project()).checkouts.find((item) => item.id === found.id)?.plans.map((plan) => plan.slug).sort();
+  assert.deepEqual(await own(), ['sent-here', 'worked-on', 'written-here']);
+  const { plans, worktree, branch } = (await call(`/p/${found.id}/api/repository`)).json;
+  assert.deepEqual([worktree, branch, plans.filter((plan) => plan.copy).map((plan) => plan.slug)], [true, 'feature/gift-cards', ['left-alone']]);
+  // Work on the main branch does not make an old copy news.
+  await w.put(`${active}/left-alone.md`, PLAN.replace('- [ ] two', '- [x] two'));
+  w.git(w.root, 'commit', '-qam', 'feat: two');
+  assert.deepEqual(await own(), ['sent-here', 'worked-on', 'written-here']);
+
+  // An agent in the worktree is answered from the dashboard that is open for the main checkout.
+  await writeFile(join(tree, active, 'add-search.md'), PLAN);
+  const agent = await submit(w, t, tree), show = await until('the request', async () => (await call('/api/projects?free=1')).json.show);
+  assert.deepEqual([show.id, show.slug], [found.id, 'add-search']);
+  const page = `/p/${found.id}/review/add-search/api`, { version, digest } = (await call(`${page}/review`)).json, following = call(`${page}/wait?version=${version}`);
+  await call(`${page}/decide`, { digest, decision: 'approved', comments: [], general: '' });
+  await following;
+  assert.equal((await agent.answer).status, 'approved');
+  assert.deepEqual(await agent.links(), []);
+
+  // Finished in the worktree: listed there until the main checkout has it too.
+  const finished = async () => (await project()).checkouts.map((item) => item.finished.map((plan) => plan.slug));
+  assert.deepEqual(await finished(), [[], []]);
+  await mkdir(join(tree, 'docs/exec-plans/completed'), { recursive: true });
+  await writeFile(join(tree, 'docs/exec-plans/completed/written-here.md'), PLAN.replace('tags: [search]', 'tags: [search]\ncompleted_at: 2026-01-02T00:00:00Z'));
+  await rm(join(tree, active, 'written-here.md'));
+  assert.deepEqual([await finished(), await own()], [[[], ['written-here']], ['add-search', 'sent-here', 'worked-on']]);
+  w.git(tree, 'add', '-A', 'docs/exec-plans'); w.git(tree, 'commit', '-qm', 'feat: done');
+  assert.deepEqual(await finished(), [[], ['written-here']], 'a commit alone does not merge it');
+  w.git(w.root, 'merge', '-q', '--no-edit', 'feature/gift-cards');
+  await until('the merge', async () => JSON.stringify(await finished()) === '[["written-here"],[]]');
+
+  w.git(w.root, 'worktree', 'remove', '--force', tree);
+  await until('it to go', async () => (await project()).checkouts.length === 1);
+  const gone = await call(`/p/${found.id}/api/repository`);
+  assert.equal(gone.status, 404);
+  assert.match(gone.json.error, /no longer there/);
+});
+
+test('dashboard: projects are added, remembered and taken off the list', async (t) => {
+  const w = await workspace(t), plain = `${w.root}.trees/plain`, list = `${w.root}.config/poise/projects.json`;
+  await mkdir(join(plain, 'src'), { recursive: true });
+  const all = async (call) => (await call('/api/projects?wait=1')).json.projects, add = (call, path) => call('/api/projects/add', { path });
+  const first = await w.start({}, []); // outside of any repository it opens on the list, which is empty
+  assert.equal(first.at, '/');
+  assert.deepEqual(await all(first.call), []);
+  for (const [path, why] of [['', /full path/], ['shop', /full path/], [`${w.root}/nothing`, /no folder/], [plain, /not a git repository/]]) {
+    const answer = await add(first.call, path);
+    assert.equal(answer.status, 400, path);
+    assert.match(answer.json.error, why);
+  }
+  w.git(plain, 'init', '-q');
+  assert.equal((await add(first.call, ` '${plain}/src' `)).json.path, await realpath(plain), 'any folder inside is enough');
+  assert.equal((await add(first.call, join(w.root, 'docs'))).json.path, w.root);
+  assert.equal((await add(first.call, w.root)).status, 200);
+  assert.deepEqual(JSON.parse(await readFile(list, 'utf8')).projects, [await realpath(plain), w.root]);
+  const [ready, bare] = await all(first.call);
+  assert.deepEqual([ready.path, ready.checkouts[0].harness, bare.path, bare.checkouts[0].harness], [w.root, true, await realpath(plain), false]);
+
+  // A harness that fails says so, and the others are not held up.
+  await w.put('scripts/_plans.py', 'raise SystemExit("broken on purpose")\n');
+  await w.put('docs/new.md', '# New\n');
+  const problem = await until('the problem', async () => (await all(first.call)).find((item) => item.path === w.root).checkouts[0].problem);
+  assert.match(problem, /broken on purpose/);
+
+  const second = await w.start({}, []);
+  assert.equal((await all(second.call)).length, 2, 'the list is there the next time');
+  assert.equal((await second.call('/api/projects/remove', { path: w.root })).status, 200);
+  assert.deepEqual((await all(second.call)).map((item) => item.path), [await realpath(plain)]);
+  assert.ok((await w.config()).repo_name, 'nothing in the project is touched');
+  assert.equal((await second.call('/api/projects/remove', { path: w.root })).status, 400);
+});
+
+test('dashboard: started by an agent, it shows this repository and no other', async (t) => {
+  const w = await workspace(t), other = `${w.root}.trees/other`, list = `${w.root}.config/poise/projects.json`;
+  await mkdir(other, { recursive: true });
+  w.git(other, 'init', '-q');
+  await mkdir(dirname(list), { recursive: true });
+  await writeFile(list, JSON.stringify({ projects: [other] }));
+  const { call } = await w.start({ CLAUDECODE: '1' }), { projects, view_only } = (await call('/api/projects?wait=1')).json;
+  assert.deepEqual([view_only, projects.map((item) => item.path)], [true, [w.root]]);
+  assert.equal((await call('/api/projects/add', { path: other })).status, 403);
+  assert.equal((await call('/api/projects/remove', { path: w.root })).status, 403);
+  assert.deepEqual(JSON.parse(await readFile(list, 'utf8')).projects, [other], 'an agent adds nothing to the list');
+  const rules = await readFile(join(skill, 'templates/core/scripts/require_plan.py.tmpl'), 'utf8'), own = await readFile(join(repo, 'dashboard/poise_dashboard/__main__.py'), 'utf8');
+  const markers = (source) => /AGENT_MARKERS = \(([^)]*)\)/.exec(source)[1].match(/"\w+"/g);
+  assert.deepEqual(markers(own), markers(rules));
+});
+
 test('dashboard: says what to do where there is no harness', async (t) => {
-  const root = await mkdtemp(join(tmpdir(), 'poise-none-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const result = spawnSync('python3', ['-m', 'poise_dashboard', root], { encoding: 'utf8', env: { ...process.env, PYTHONPATH: join(repo, 'dashboard') } });
-  assert.equal(result.status, 1);
-  assert.match(result.stderr, /generate harness for this repo/);
+  const w = await workspace(t), plain = `${w.root}.trees/plain`;
+  await mkdir(plain, { recursive: true });
+  const run = (extra, ...args) => { const done = spawnSync('python3', ['-m', 'poise_dashboard', ...args], { cwd: plain, encoding: 'utf8', env: { ...w.env, ...extra } }); assert.equal(done.status, 1); return done.stderr; };
+  assert.match(run({}, plain), /not a git repository/);
+  assert.match(run({}, join(plain, 'nothing')), /not a folder/);
+  w.git(plain, 'init', '-q');
+  assert.match(run({ CLAUDECODE: '1' }), /generate harness for this repo/);
+});
+
+test('dashboard: the command is called poise', async () => {
+  const run = (arg) => spawnSync('python3', ['-m', 'poise_dashboard', arg], { encoding: 'utf8', env: { ...process.env, PYTHONPATH: join(repo, 'dashboard'), PYTHONDONTWRITEBYTECODE: '1' } }).stdout;
+  assert.match(run('--version'), /^poise \d+\.\d+\.\d+\n$/);
+  assert.match(run('--help'), /^usage: poise /);
+  assert.match(await readFile(join(repo, 'dashboard/pyproject.toml'), 'utf8'), /\[project\.scripts\]\npoise = "poise_dashboard\.__main__:main"/);
+});
+
+test('dashboard: poise doctor and poise upgrade look after a harness', async (t) => {
+  const w = await workspace(t), old = join(w.root, 'scripts/gc_static.py'), before = await readFile(old, 'utf8');
+  const run = (args, { env = {}, cwd = join(w.root, 'docs') } = {}) => { const done = spawnSync('python3', ['-m', 'poise_dashboard', ...args], { cwd, encoding: 'utf8', env: { ...w.env, ...env } }); return { code: done.status, out: done.stdout + done.stderr }; };
+  const version = (await w.config()).poise_version, set = async (value) => w.put('poise.json', JSON.stringify({ ...await w.config(), poise_version: value }, null, 2));
+  assert.match(run(['upgrade']).out, /Nothing to upgrade/);
+  await rm(old);
+  await set('2.0.0');
+  const sick = run(['doctor']);
+  assert.equal(sick.code, 1);
+  assert.match(sick.out, /missing or out of date: scripts\/gc_static\.py/);
+  assert.match(sick.out, /harness is 2\.0\.0, poise is /);
+  for (const [args, code] of [[['upgrade', '--dry-run'], 0], [['upgrade'], 1]]) { // nobody is there to agree
+    const shown = run(args);
+    assert.equal(shown.code, code);
+    assert.match(shown.out, /would write[^]*gc_static\.py/);
+    await assert.rejects(readFile(old), args.join(' '));
+  }
+  assert.equal(run(['upgrade', w.root, '--yes'], { cwd: tmpdir() }).code, 0);
+  assert.equal(await readFile(old, 'utf8'), before);
+  assert.equal((await w.config()).poise_version, version);
+
+  await set('99.0.0');
+  const newer = run(['upgrade', '--yes']);
+  assert.equal(newer.code, 1);
+  assert.match(newer.out, /Update poise first/);
+  assert.equal((await w.config()).poise_version, '99.0.0', 'a harness is never taken back to an older poise');
+  await rm(join(w.root, 'poise.json'));
+  w.git(w.root, 'init', '-q');
+  assert.match(run(['upgrade']).out, /from poise 1/);
+  await rm(join(w.root, 'scripts'), { recursive: true });
+  assert.match(run(['doctor']).out, /generate harness for this repo/);
+});
+
+test('dashboard: an installed poise command uses the newest skill of any agent', async (t) => {
+  const w = await workspace(t), home = `${w.root}.trees/home`, tool = `${w.root}.trees/tool`, mine = join(home, '.codex/skills/poise');
+  await mkdir(tool, { recursive: true });
+  await cp(join(repo, 'dashboard/poise_dashboard'), join(tool, 'poise_dashboard'), { recursive: true });
+  const run = () => { const done = spawnSync('python3', ['-m', 'poise_dashboard', 'doctor', w.root], { cwd: tool, encoding: 'utf8', env: { ...w.env, PYTHONPATH: tool, HOME: home, CODEX_HOME: '', PI_CODING_AGENT_DIR: '' } }); return done.stdout + done.stderr; };
+  await mkdir(home, { recursive: true });
+  assert.match(run(), /not installed for any agent[^]*install\.sh/);
+  await cp(skill, mine, { recursive: true });
+  await cp(skill, join(home, '.claude/skills/poise'), { recursive: true });
+  const about = await readFile(join(mine, 'SKILL.md'), 'utf8');
+  await writeFile(join(mine, 'SKILL.md'), about.replace(/^(\s*version:\s*"?)[\d.]+/m, '$19.10.0'));
+  await writeFile(join(home, '.claude/skills/poise/SKILL.md'), about.replace(/^(\s*version:\s*"?)[\d.]+/m, '$19.9.0'));
+  assert.ok(run().includes(`poise 9.10.0 from ${await realpath(mine)}`) || run().includes(`poise 9.10.0 from ${mine}`), run());
 });
 
 test('dashboard: reads the Markdown that docs are written in', () => {

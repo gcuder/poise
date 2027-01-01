@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "poise-dashboard"
-version = "0.1.0"
+dynamic = ["version"]
 description = "See a Poise repository in your browser: its docs, plans, quality and settings."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -15,10 +15,13 @@ dependencies = []
 Homepage = "https://github.com/gcuder/poise"
 
 [project.scripts]
-poise-dashboard = "poise_dashboard.__main__:main"
+poise = "poise_dashboard.__main__:main"
 
 [tool.setuptools]
 packages = ["poise_dashboard"]
+
+[tool.setuptools.dynamic]
+version = { attr = "poise_dashboard.__version__" }
 
 [tool.setuptools.package-data]
 poise_dashboard = ["static/*", "static/views/*"]

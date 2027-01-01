@@ -70,6 +70,8 @@ export const linkedFrom = (repo, path) => concepts(repo).filter((doc) => doc.lin
 export function standing(plan) {
   const { review, state } = plan;
   if (!plan.active) return { key: "completed", label: "Completed" };
+  // Every worktree has the plans of its repository. Whoever works on one has changed it or sent it for review.
+  if (plan.copy) return { key: "copy", label: "Not changed here" };
   if (state === "finished") return { key: "finished", label: "All steps done" };
   if (state === "stale") return { key: "stale", label: `No change for ${plan.age_days} days` };
   if (review) {
@@ -82,6 +84,13 @@ export function standing(plan) {
   return { key: "live", label: "In progress" };
 }
 export const progress = (plan) => ({ done: plan.steps.filter((step) => step.done).length, total: plan.steps.length, next: plan.steps.find((step) => !step.done)?.text ?? "" });
+
+/** The worktrees of all projects that wait for the reader, and the plans they wait with. */
+export const waiting = (projects) => projects.flatMap((project) => project.checkouts.flatMap((checkout) => checkout.plans.filter((plan) => standing(plan).yours).map((plan) => ({ project, checkout, plan }))));
+/** The worktrees to look at together: those of one project that have a harness. */
+export const worktreesOf = (projects, id) => (projects.find((project) => project.checkouts.some((item) => item.id === id))?.checkouts ?? []).filter((item) => item.harness);
+/** What a checkout is called next to others of its project. */
+export const branchOf = (checkout) => checkout.branch || checkout.folder;
 
 /** What a plan decided: its Decisions table, and what was added while the work went on. */
 export function decided(repo, plan) {

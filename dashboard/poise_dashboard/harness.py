@@ -29,13 +29,20 @@ def present(repo: Path) -> bool:
     return (repo / "poise.json").is_file() and (repo / "scripts" / "_plans.py").is_file()
 
 
+def environment() -> dict[str, str]:
+    """Without the variables that would point git at another repository than the one asked about."""
+    return {name: value for name, value in os.environ.items() if name not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")}
+
+
 def call(repo: Path, command: str, **given: object) -> dict:
-    env = {**os.environ, "CLAUDE_PROJECT_DIR": str(repo), "PYTHONDONTWRITEBYTECODE": "1", "PYTHONIOENCODING": "utf-8"}
+    env = {**environment(), "CLAUDE_PROJECT_DIR": str(repo), "PYTHONDONTWRITEBYTECODE": "1", "PYTHONIOENCODING": "utf-8"}
     try:
         done = subprocess.run([sys.executable, str(WORKER), str(repo), command], input=json.dumps(given), cwd=repo, env=env,
                               capture_output=True, text=True, encoding="utf-8", timeout=TIMEOUT)
     except subprocess.TimeoutExpired:
         raise Failed(f"The harness did not answer within {TIMEOUT} seconds.") from None
+    except OSError as error:  # the directory was removed
+        raise Failed(f"{repo} cannot be read: {error.strerror}.", 404) from None
     try:
         answer = json.loads(done.stdout)
     except ValueError:
