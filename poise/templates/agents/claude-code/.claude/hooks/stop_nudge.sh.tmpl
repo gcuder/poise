@@ -1,16 +1,42 @@
 #!/usr/bin/env bash
 # .claude/hooks/stop_nudge.sh — {{REPO_NAME}}
 #
-# Stop hook: fires when Claude finishes responding. We check whether the
-# session touched many source files without updating any docs; if so, we
-# print a nudge that Claude will see at the start of the next turn.
+# Stop hook: fires when Claude finishes responding. If the branch changed
+# several source files and no docs, ask Claude to update the docs.
 #
-# This is advisory. Exit 0 always — never block.
+# Plain stdout from a Stop hook never reaches the model, so the reminder goes
+# to stderr with exit 2, which keeps the turn open. To stay a nudge and not a
+# loop it is sent once per session: stop_hook_active is true on the turn this
+# hook reopened, and a marker file remembers that the session was already
+# asked. Silence with POISE_NUDGE_DOCS=0.
 
-set -euo pipefail
+set -uo pipefail
 
-if [ -x "$(command -v python3)" ]; then
-  python3 scripts/nudge_docs.py
+[ "${POISE_NUDGE_DOCS:-1}" = "0" ] && exit 0
+command -v python3 >/dev/null 2>&1 || exit 0
+
+INPUT=$(cat)
+case "$INPUT" in
+  *'"stop_hook_active":true'* | *'"stop_hook_active": true'*) exit 0 ;;
+esac
+
+SESSION=$(printf '%s' "$INPUT" | python3 -c '
+import json, re, sys
+try:
+    print(re.sub(r"[^A-Za-z0-9_-]", "", str(json.load(sys.stdin).get("session_id") or "")))
+except Exception:
+    pass
+' 2>/dev/null) || SESSION=""
+MARKER="${TMPDIR:-/tmp}/poise-docs-nudge-${SESSION:-default}"
+[ -e "$MARKER" ] && exit 0
+
+PROJECT_DIR="${CLAUDE_PROJECT_DIR:-$PWD}"
+cd "$PROJECT_DIR" || exit 0
+OUT=$(python3 scripts/nudge_docs.py </dev/null) || exit 0
+if [ -n "$OUT" ]; then
+  : > "$MARKER" 2>/dev/null || true
+  echo "$OUT" >&2
+  exit 2
 fi
 
 exit 0

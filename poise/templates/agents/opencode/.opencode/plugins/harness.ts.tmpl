@@ -1,208 +1,219 @@
 /**
  * harness.ts — {{REPO_NAME}}
  *
- * OpenCode plugin: enforces architecture boundaries after every file write.
- * Mirrors the Claude Code PostToolUse hook behaviour.
+ * OpenCode plugin for the poise harness. Written against the `Hooks` type of
+ * @opencode-ai/plugin 1.19: a plugin is a named async export that returns its
+ * hooks as top-level keys.
  *
- * Fires on: write, edit, apply_patch tool completions
- * Output: surfaced in the OpenCode session context
+ *   experimental.chat.system.transform  rules + active plan, every request
+ *   chat.message                        plan nudge for the prompt just sent
+ *   tool.execute.before                 plan gate (write/edit/patch), bash guard
+ *   tool.execute.after                  format → lint → architecture → style,
+ *                                       appended to the tool result
+ *   event (session.idle)                finished-plan and docs reminders
  *
- * Docs: https://opencode.ai/docs/plugins/
+ * The logic lives in scripts/*.py, shared with every other agent adapter.
+ * Requires Python 3.10+ on PATH. Docs: https://opencode.ai/docs/plugins/
  */
+import { spawn } from "node:child_process";
+import { realpathSync } from "node:fs";
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { Plugin } from "@opencode-ai/plugin";
 
-export default function (ctx: any) {
-  // OpenCode has no first-class SessionStart event. We print the harness brief
-  // (rules + active plan) once per plugin load, on the first event we see.
-  let briefed = false;
+// Ordered format/lint commands for the discovered language. Use argv, never a
+// shell string. {file} is replaced with an absolute path as ONE argument.
+// Each entry: { extensions: [".py"], command: "ruff", args: ["format", "{file}"] }
+type Check = { extensions: string[]; command: string; args: string[] };
+const CHECKS: Check[] = {{OPENCODE_CHECKS_JSON}};
+// Python core checker, a language-specific checker, or null (report the gap).
+const ARCHITECTURE: Check | null = {{OPENCODE_ARCH_CHECK_JSON}};
 
-  return {
-    hooks: {
-      /**
-       * Post-write: format → lint → architecture check.
-       * Output is injected into the agent's context window.
-       */
-      "tool.execute.after": async (event: any) => {
-        const tool = event.input?.tool as string | undefined;
-        if (!tool || !["write", "edit", "apply_patch"].includes(tool)) {
-          return;
-        }
+// `rm -rf` is blocked only when the target is /, ~, $HOME, ., .. or a bare *.
+const DANGEROUS = [
+  /\brm\s+(?:-[a-z]+\s+)*-[a-z]*(?:r[a-z]*f|f[a-z]*r)[a-z]*\s+(?:--\s+)?["']?(?:\/|~|\$HOME|\.{1,2}|\*)\/?\*?["']?(?=\s|;|&|\||$)/i,
+  /\bDROP\s+(?:TABLE|DATABASE)\b/i,
+  {{DANGEROUS_PATTERNS_TS}}
+];
+const SECRETS = [
+  /\b(?:cat|less|more|head|tail|bat)\s+(?:[^|;&]*[\s/])?\.env(?:\.(?:local|production|prod|staging|development|dev))?(?=\s|;|&|\||$)/,
+  /\bprintenv\s+[A-Z0-9_]*(?:KEY|SECRET|TOKEN|PASSWORD)/,
+  /\becho\s+[^|;&]*\$\{?[A-Z0-9_]*(?:KEY|SECRET|TOKEN|PASSWORD)/,
+  {{SECRET_PATTERNS_TS}}
+];
 
-        // Resolve file path from tool input
-        const filePath: string | undefined =
-          event.input?.args?.filePath ||
-          event.input?.args?.path ||
-          event.input?.args?.file;
+const ROOT = realpathSync(resolve(dirname(fileURLToPath(import.meta.url)), "../.."));
+const LIMIT = 12_000;
+const TIMEOUT_MS = 120_000;
+const BRIEF_TTL_MS = 30_000;
+const WRITE_TOOLS = ["write", "edit", "multiedit", "patch", "apply_patch"];
 
-        if (!filePath) return;
+type Result = { code: number; output: string };
+function bounded(text: string): string {
+  return text.length <= LIMIT ? text : text.slice(0, LIMIT) + "\n[poise output truncated]";
+}
 
-        const ext = filePath.split(".").pop() ?? "";
-
-        {{FORMAT_BLOCK_TS}}
-        // Python: if (ext === "py") { await ctx.exec(`ruff format "${filePath}" --quiet`).catch(() => {}); }
-        // TypeScript: if (["ts","tsx"].includes(ext)) { await ctx.exec(`npx prettier --write "${filePath}" --log-level silent`).catch(() => {}); }
-        // Go: if (ext === "go") { await ctx.exec(`gofmt -w "${filePath}"`).catch(() => {}); }
-
-        {{LINT_BLOCK_TS}}
-        // Python:
-        // if (ext === "py") {
-        //   const lint = await ctx.exec(`ruff check "${filePath}" --output-format=text`).catch((e: any) => e);
-        //   if (lint?.stdout) ctx.log(`RUFF LINT ISSUES:\n${lint.stdout}`);
-        // }
-
-        {{ARCH_CHECK_BLOCK_TS}}
-        // Python:
-        // if (ext === "py") {
-        //   const arch = await ctx.exec(`python scripts/check_architecture.py "${filePath}"`).catch((e: any) => e);
-        //   if (arch?.stdout?.includes("BOUNDARY VIOLATION")) {
-        //     ctx.log(`\n${arch.stdout}\nSTOP: Fix the boundary violation before writing more code.\nEach violation includes a REMEDIATION instruction — follow it.`);
-        //   }
-        // }
-
-        {{STYLE_CHECK_BLOCK_TS}}
-        // Python:
-        // if (ext === "py") {
-        //   const style = await ctx.exec(`python scripts/check_style.py "${filePath}"`).catch((e: any) => e);
-        //   if (style?.stdout?.includes("STYLE VIOLATION")) {
-        //     ctx.log(`\n${style.stdout}\nSTOP: Fix the style violation before writing more code.\nEach violation includes a REMEDIATION instruction — follow it.`);
-        //   }
-        // }
-      },
-
-      /**
-       * Session idle (≈ Claude Code "Stop"): fires when the agent
-       * finishes responding. We call the shared nudge_docs.py to flag
-       * sessions that touched many files without updating any docs.
-       * Advisory only — output goes via ctx.log into the session context.
-       */
-      "session.idle": async () => {
-        try {
-          const out = await ctx.exec("python3 scripts/nudge_docs.py");
-          if (out?.stdout?.trim()) ctx.log(out.stdout);
-        } catch {
-          // Nudges never block — swallow.
-        }
-      },
-
-      /**
-       * Generic event hook: best-effort plan-mode nudge.
-       *
-       * OpenCode does not expose a clean UserPromptSubmit equivalent
-       * (see https://github.com/anomalyco/opencode/issues/17412 for the
-       * upstream feature request to inject AI-visible messages). We
-       * intercept prompt-shaped events here and pipe the prompt text
-       * into the shared nudge_plan.py. Output is logged via ctx.log,
-       * which may or may not be surfaced into the model's input
-       * depending on the OpenCode version.
-       */
-      "event": async (event: any) => {
-        // Best-effort SessionStart brief: fire once, on the first event.
-        if (!briefed) {
-          briefed = true;
-          try {
-            const b = await ctx.exec("python3 scripts/session_brief.py");
-            if (b?.stdout?.trim()) ctx.log(b.stdout);
-          } catch {
-            // Best-effort only.
-          }
-        }
-
-        const type: string = event?.type ?? "";
-        if (!/prompt|message|input/i.test(type)) return;
-        const prompt: string =
-          event?.payload?.prompt ??
-          event?.payload?.text ??
-          event?.payload?.message ??
-          "";
-        if (!prompt) return;
-        try {
-          const payload = JSON.stringify({ prompt });
-          const out = await ctx.exec(
-            `printf %s ${JSON.stringify(payload)} | python3 scripts/nudge_plan.py`,
-          );
-          if (out?.stdout?.trim()) ctx.log(out.stdout);
-        } catch {
-          // Best-effort only.
-        }
-      },
-
-      /**
-       * Pre-execution guard:
-       *   - write/edit/apply_patch → plan gate (block multi-file source edits
-       *     until an execution plan exists; delegates to require_plan.py)
-       *   - bash → block destructive commands
-       * Throw an error to cancel the operation.
-       */
-      "tool.execute.before": async (event: any) => {
-        const tool = event.input?.tool as string | undefined;
-
-        // Plan gate (on by default; disable with POISE_GATE=0).
-        if (tool && ["write", "edit", "apply_patch"].includes(tool)) {
-          const filePath: string =
-            event.input?.args?.filePath ||
-            event.input?.args?.path ||
-            event.input?.args?.file ||
-            "";
-          const sessionId: string =
-            event?.sessionID || event?.session?.id || "default";
-          try {
-            const payload = JSON.stringify({
-              tool_input: { file_path: filePath },
-              session_id: sessionId,
-            });
-            // require_plan.py exits non-zero to block; ctx.exec rejects on that.
-            await ctx.exec(
-              `printf %s ${JSON.stringify(payload)} | python3 scripts/require_plan.py --pretooluse`,
-            );
-          } catch (e: any) {
-            const reason =
-              (typeof e?.stderr === "string" && e.stderr.trim()) ||
-              "POISE PLAN GATE: create docs/exec-plans/active/<slug>.md before " +
-                "editing more source files (disable with POISE_GATE=0).";
-            throw new Error(reason);
-          }
-          return;
-        }
-
-        if (tool !== "bash") return;
-
-        const command: string = event.input?.args?.command ?? "";
-
-        const DANGEROUS = [
-          /rm\s+-rf\s+\//,
-          /DROP\s+TABLE/i,
-          /DROP\s+DATABASE/i,
-          {{DANGEROUS_PATTERNS_TS}}
-          // /gcloud\s+run.*delete/i,   // Cloud Run
-          // /kubectl\s+delete\s+namespace/i,  // k8s
-        ];
-
-        for (const pattern of DANGEROUS) {
-          if (pattern.test(command)) {
-            throw new Error(
-              `BLOCKED: Dangerous command pattern detected.\n` +
-              `Command: ${command}\n` +
-              `If intentional, run this manually in your terminal.`
-            );
-          }
-        }
-
-        const SECRET_PATTERNS = [
-          /echo.*password/i,
-          /cat.*\.env/,
-          /printenv.*(KEY|SECRET|TOKEN)/i,
-          {{SECRET_PATTERNS_TS}}
-        ];
-
-        for (const pattern of SECRET_PATTERNS) {
-          if (pattern.test(command)) {
-            throw new Error(
-              `BLOCKED: Potential secret exposure.\n` +
-              `Command: ${command}\n` +
-              `See docs/conventions.md#secrets.`
-            );
-          }
-        }
-      },
-    },
+// JSON goes to the script on stdin: no shell, no quoting, no prompt in argv.
+function run(command: string, args: string[], payload?: unknown): Promise<Result> {
+  return new Promise((done) => {
+    let output = "";
+    let failure = "";
+    const child = spawn(command, args, {
+      cwd: ROOT,
+      env: { ...process.env, CLAUDE_PROJECT_DIR: ROOT },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    const capture = (chunk: Buffer) => {
+      if (output.length < LIMIT + 1) output += chunk.toString().slice(0, LIMIT + 1 - output.length);
+    };
+    child.stdout.on("data", capture);
+    child.stderr.on("data", capture);
+    const timer = setTimeout(() => {
+      failure = `POISE: ${command} timed out after ${TIMEOUT_MS / 1000}s.`;
+      child.kill("SIGKILL");
+    }, TIMEOUT_MS);
+    child.on("error", (error) => { failure = `POISE: cannot run ${command}: ${error.message}`; });
+    child.stdin.on("error", () => { /* EPIPE: the process exited before reading. */ });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      done({ code: failure ? 1 : code ?? 1, output: bounded([output.trim(), failure].filter(Boolean).join("\n")) });
+    });
+    child.stdin.end(payload === undefined ? "" : JSON.stringify(payload));
+  });
+}
+function script(name: string, payload?: unknown, args: string[] = []): Promise<Result> {
+  return run("python3", [resolve(ROOT, "scripts", name), ...args], payload);
+}
+function feedback(result: Result, label: string): string {
+  if (!result.code) return result.output;
+  return `${result.output}\nREMEDIATION: ${label} failed (exit ${result.code}). Fix the reported issue; ` +
+    "install missing tools using docs/workflows.md, then rerun the check.";
+}
+function serial() {
+  let tail: Promise<unknown> = Promise.resolve();
+  return <T>(work: () => Promise<T>): Promise<T> => {
+    const next = tail.then(work, work);
+    tail = next.catch(() => {});
+    return next;
   };
 }
+// Absolute path inside the harness root, or undefined (outside paths are left alone).
+function insideRoot(path: unknown): string | undefined {
+  if (typeof path !== "string" || !path) return undefined;
+  const absolute = resolve(ROOT, path);
+  const rel = relative(ROOT, absolute);
+  if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return undefined;
+  return absolute;
+}
+// Files a write tool touches: `filePath` for write/edit, headers for patches.
+function touchedFiles(args: any): string[] {
+  const paths: unknown[] = [args?.filePath, args?.path];
+  if (typeof args?.patchText === "string") {
+    for (const match of args.patchText.matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.+)$/gm)) paths.push(match[1].trim());
+  }
+  return [...new Set(paths.map(insideRoot).filter((path): path is string => Boolean(path)))];
+}
+
+export const PoiseHarness: Plugin = async () => {
+  const gate = serial();
+  const checks = serial();
+  const nudges = new Map<string, string>();   // sessionID → plan nudge for the current prompt
+  const reminders = new Map<string, string>(); // sessionID → end-of-run reminder, shown once
+  let brief = { at: 0, text: "" };
+
+  return {
+    // Rules + live plan on every request, so resume and compaction cannot lose them.
+    "experimental.chat.system.transform": async (input, output) => {
+      const parts: string[] = [];
+      if (process.env.POISE_BRIEF !== "0") {
+        if (Date.now() - brief.at > BRIEF_TTL_MS) {
+          brief = { at: Date.now(), text: feedback(await script("session_brief.py"), "Session brief") };
+        }
+        parts.push(brief.text);
+      }
+      const session = input.sessionID ?? "";
+      parts.push(nudges.get(session) ?? "");
+      parts.push(reminders.get(session) ?? "");
+      reminders.delete(session);
+      const content = parts.filter(Boolean).join("\n\n");
+      if (content) output.system.push(bounded(content));
+    },
+
+    "chat.message": async (input, output) => {
+      nudges.delete(input.sessionID);
+      if (process.env.POISE_NUDGE_PLAN === "0") return;
+      const prompt = output.parts.map((part) => (part.type === "text" ? part.text : "")).join("\n");
+      const result = await script("nudge_plan.py", { prompt });
+      if (result.output) nudges.set(input.sessionID, feedback(result, "Plan reminder"));
+    },
+
+    "tool.execute.before": async (input, output) => {
+      if (input.tool === "bash") {
+        const command = typeof output.args?.command === "string" ? output.args.command : "";
+        if (DANGEROUS.some((pattern) => pattern.test(command))) {
+          throw new Error("BLOCKED: dangerous command pattern. REMEDIATION: use the safe workflow in " +
+            "docs/workflows.md; if intentional, ask the user to run it in their own terminal.");
+        }
+        if (SECRETS.some((pattern) => pattern.test(command))) {
+          // Do not echo the command: it may already contain a literal secret.
+          throw new Error("BLOCKED: this command would print a credential. " +
+            "REMEDIATION: read the value through the app's settings layer; see docs/conventions.md#secrets.");
+        }
+        return;
+      }
+      if (!WRITE_TOOLS.includes(input.tool) || process.env.POISE_GATE === "0") return;
+      // require_plan.py keeps a read/modify/write state file: one call at a time.
+      for (const path of touchedFiles(output.args)) {
+        const result = await gate(() => script("require_plan.py", {
+          session_id: `opencode-${input.sessionID}`, tool_input: { file_path: path },
+        }, ["--pretooluse"]));
+        if (result.code) throw new Error(feedback(result, "Plan gate"));
+      }
+    },
+
+    // The edit has happened. Findings are appended to the tool result, which is
+    // what the model reads next.
+    "tool.execute.after": async (input, output) => {
+      if (!WRITE_TOOLS.includes(input.tool) || process.env.POISE_CHECKS === "0") return;
+      const messages: string[] = [];
+      for (const path of touchedFiles(input.args)) {
+        const rel = relative(ROOT, path).split(sep).join("/");
+        if (rel.startsWith("docs/")) continue;
+        messages.push(await checks(async () => {
+          const found: string[] = [];
+          for (const check of CHECKS) {
+            if (!check.extensions.some((ext) => path.endsWith(ext))) continue;
+            found.push(feedback(await run(check.command, check.args.map((arg) => arg.split("{file}").join(path))), check.command));
+          }
+          if (ARCHITECTURE?.extensions.some((ext) => path.endsWith(ext))) {
+            const args = ARCHITECTURE.args.map((arg) => arg.split("{file}").join(path));
+            const result = await run(ARCHITECTURE.command, args);
+            if (result.code) found.push(feedback(result, "Architecture check"));
+          } else if (/\.(py|ts|tsx|js|jsx|go|rs|java|kt|rb)$/.test(path)) {
+            found.push("POISE: architecture boundaries are NOT checked for this file type. " +
+              "REMEDIATION: configure a language-specific architecture checker in .opencode/plugins/harness.ts; " +
+              "see docs/architecture.md#layer-model.");
+          }
+          const style = await script("check_style.py", undefined, [path]);
+          if (style.code) found.push(feedback(style, "Style check"));
+          return found.filter(Boolean).join("\n\n");
+        }));
+      }
+      const text = messages.filter(Boolean).join("\n\n");
+      if (text) output.output = `${output.output ?? ""}\n\n${bounded(`POISE POST-WRITE CHECKS:\n${text}`)}`;
+    },
+
+    // End of run: name finished plans and missing docs. A plugin cannot add a
+    // message here without starting a new turn, so the reminder waits for the
+    // next request in this session.
+    event: async ({ event }) => {
+      if (event.type !== "session.idle") return;
+      const parts = [feedback(await script("archive_plans.py", undefined, ["--check"]), "Plan check")];
+      if (process.env.POISE_NUDGE_DOCS !== "0") {
+        parts.push(feedback(await script("nudge_docs.py"), "Docs reminder"));
+      }
+      const content = parts.filter(Boolean).join("\n\n");
+      if (content) reminders.set(event.properties.sessionID, content);
+    },
+  };
+};

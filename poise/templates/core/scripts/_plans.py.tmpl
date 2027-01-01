@@ -4,8 +4,8 @@ Shared active-plan helpers for {{REPO_NAME}}.
 
 Single source of truth for reading docs/exec-plans/active/ and the
 `- [ ]` / `- [x]` checkbox convention. Imported by session_brief.py,
-nudge_plan.py, and require_plan.py so every Python caller parses plans
-identically.
+nudge_plan.py, nudge_docs.py and require_plan.py so every Python caller parses
+plans identically and agrees on what a source file is (SOURCE_EXTENSIONS).
 
 Plans are OKF concepts (`type: Exec Plan`): the title comes from frontmatter
 `title`, falling back to the first H1. archive_plans.py reuses parse_plan, so
@@ -38,6 +38,14 @@ PLAN_SECTIONS = ["Summary", "Context", "Scope", "Approach", "Decisions",
                  "Open questions", "Changes", "Steps", "Risks", "Verification",
                  "Decision log"]
 REQUIRED_SECTIONS = ["Summary", "Approach", "Decisions", "Steps", "Verification"]
+
+# What counts as a source file for the plan gate and the docs nudge. One list,
+# so a JavaScript or C# repo is gated the same way as a Python one.
+SOURCE_EXTENSIONS = {
+    ".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".go", ".rs", ".java",
+    ".kt", ".rb", ".php", ".cs", ".swift", ".scala", ".c", ".h", ".cc", ".cpp",
+    ".hpp", ".vue", ".svelte",
+}
 
 
 def project_dir() -> Path:

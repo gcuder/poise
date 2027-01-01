@@ -76,6 +76,17 @@ SOURCE_EXTENSIONS: set[str] = {{{SOURCE_EXTENSIONS_SET}}}
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
 
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def is_checked(filepath: Path) -> bool:
+    try:
+        parts = filepath.resolve().relative_to(REPO_ROOT).parts
+    except (OSError, ValueError):
+        parts = filepath.parts
+    return filepath.suffix in SOURCE_EXTENSIONS and not any(part in SKIP_DIRS for part in parts)
+
+
 def _glob_match(filepath: Path, glob: str) -> bool:
     # Match against repo-relative path so "schemas/**/*.py" works.
     return any(
@@ -177,14 +188,12 @@ def check_file(filepath: Path) -> list[str]:
 
 
 def main() -> int:
+    # SKIP_DIRS applies to named files too, so a test file passed by a hook or by
+    # lefthook's {staged_files} is treated the same as in a full scan.
     if len(sys.argv) > 1:
-        files = [Path(f) for f in sys.argv[1:] if Path(f).suffix in SOURCE_EXTENSIONS]
+        files = [Path(f) for f in sys.argv[1:] if is_checked(Path(f))]
     else:
-        files = [
-            f for f in Path(".").rglob("*")
-            if f.suffix in SOURCE_EXTENSIONS
-            and not any(skip in f.parts for skip in SKIP_DIRS)
-        ]
+        files = [f for f in Path(".").rglob("*") if is_checked(f)]
 
     all_violations: list[str] = []
     for f in sorted(files):

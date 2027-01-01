@@ -42,7 +42,7 @@ Disable with `POISE_GATE=0`.
 ## Implementation
 
 - Respect the layer model: `{{LAYER_MODEL_INLINE}}`
-- Imports must flow strictly forward — no downstream imports, no skipping
+- A layer may import from any layer before it in that list, never from one after it
 - Cross-cutting modules (`{{CROSS_CUTTING_LIST}}`) may be imported by any layer
 - Restricted packages:
 {{RESTRICTED_PACKAGES_WORKFLOW_LIST}}

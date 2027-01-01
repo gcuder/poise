@@ -34,7 +34,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _plans  # noqa: E402
 
-SOURCE_EXTENSIONS = {".py", ".ts", ".tsx", ".go", ".rs", ".java", ".kt", ".rb"}
+SOURCE_EXTENSIONS = _plans.SOURCE_EXTENSIONS
 PLAN_THRESHOLD = 2  # more than this many source files without a plan → block
 
 REMEDIATION = (

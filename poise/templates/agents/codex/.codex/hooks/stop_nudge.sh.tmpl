@@ -1,16 +1,39 @@
 #!/usr/bin/env bash
 # .codex/hooks/stop_nudge.sh — {{REPO_NAME}}
 #
-# Codex Stop hook: fires when the agent finishes responding. We forward
-# to the shared nudge_docs script; output is surfaced in the session
-# context so the next turn sees it.
+# Codex Stop hook: fires when the agent finishes responding. If the branch
+# changed several source files and no docs, ask Codex to update the docs.
 #
-# Advisory only — exit 0 always.
+# Codex rejects plain text from a Stop hook. The reminder is printed as
+# {"decision": "block", "reason": …}, which makes Codex continue with the
+# reason as its next prompt. To stay a nudge and not a loop it is sent once
+# per session (a marker file remembers the session was asked).
+#
+# Silence with POISE_NUDGE_DOCS=0.
 
-set -euo pipefail
+set -uo pipefail
 
-if [ -x "$(command -v python3)" ]; then
-  python3 scripts/nudge_docs.py
+[ "${POISE_NUDGE_DOCS:-1}" = "0" ] && exit 0
+command -v python3 >/dev/null 2>&1 || exit 0
+
+INPUT=$(cat)
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$ROOT" || exit 0
+
+SESSION=$(printf '%s' "$INPUT" | python3 -c '
+import json, re, sys
+try:
+    print(re.sub(r"[^A-Za-z0-9_-]", "", str(json.load(sys.stdin).get("session_id") or "")))
+except Exception:
+    pass
+' 2>/dev/null) || SESSION=""
+MARKER="${TMPDIR:-/tmp}/poise-docs-nudge-codex-${SESSION:-default}"
+[ -e "$MARKER" ] && exit 0
+
+OUT=$(python3 scripts/nudge_docs.py </dev/null) || exit 0
+if [ -n "$OUT" ]; then
+  : > "$MARKER" 2>/dev/null || true
+  printf '%s' "$OUT" | python3 -c 'import json, sys; print(json.dumps({"decision": "block", "reason": sys.stdin.read()}))'
 fi
 
 exit 0

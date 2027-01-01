@@ -22,8 +22,11 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _plans  # noqa: E402
+
 SOURCE_FLOOR = 4   # how many source files trigger the nudge
-SOURCE_EXTENSIONS = {".py", ".ts", ".tsx", ".go", ".rs", ".java", ".kt", ".rb"}
+SOURCE_EXTENSIONS = _plans.SOURCE_EXTENSIONS
 DOC_PREFIXES = (
     "docs/",
     "AGENTS.md",

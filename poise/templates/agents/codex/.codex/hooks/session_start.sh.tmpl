@@ -3,12 +3,15 @@
 #
 # SessionStart hook: forwards the JSON envelope to the shared brief script so
 # Codex sees the enforced rules and any active execution plan at session start.
+# Codex adds the script's plain stdout to the session as developer context.
 # Same shared script the Claude Code adapter calls — logic lives in scripts/.
 #
 # Advisory — exit 0 always. Silence with POISE_BRIEF=0.
 
 set -uo pipefail
 
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$ROOT" || exit 0
 if command -v python3 >/dev/null 2>&1; then
   python3 scripts/session_brief.py || true
 fi

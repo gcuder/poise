@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
 # .claude/hooks/exit_plan_mode.sh — {{REPO_NAME}}
 #
-# PostToolUse hook on ExitPlanMode. Copies the newest ~/.claude/plans/*.md into
-# docs/exec-plans/active/<slug>.md as an OKF exec plan (frontmatter with
-# status: draft and verified by the approving human). Logic lives in
-# scripts/capture_plan.py so every agent records plans the same way.
+# PostToolUse hook on ExitPlanMode. Saves the plan the user just approved as
+# docs/exec-plans/active/<slug>.md, an OKF exec plan (status: draft, verified
+# by the approving human). Logic lives in scripts/capture_plan.py so every
+# agent records plans the same way.
+#
+# The hook's stdin JSON carries the plan (`tool_response.plan` /
+# `tool_input.plan`), so the script never has to guess which file in
+# ~/.claude/plans/ belongs to this session. `--hook-json` prints the result as
+# PostToolUse `additionalContext`, the form the model actually receives.
 
 PROJECT_DIR="${CLAUDE_PROJECT_DIR:-$PWD}"
-python3 "$PROJECT_DIR/scripts/capture_plan.py" --by claude-code/plan-mode || true
+python3 "$PROJECT_DIR/scripts/capture_plan.py" --by claude-code/plan-mode --hook-json || true
 exit 0

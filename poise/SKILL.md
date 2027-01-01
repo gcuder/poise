@@ -1,6 +1,6 @@
 ---
 name: harness-generator
-version: "1.1.0"
+version: "1.2.0"
 description: >
   Generate a complete agent harness for any repository. Produces AGENTS.md,
   a boundary linter with remediation messages, structural tests, an OKF
@@ -63,7 +63,9 @@ its purpose. Record as `RAW_MODULES` = list of (dir_name, inferred_purpose).
 
 ### 1.3 Infer the layer model
 
-Derive an ordered dependency chain where imports flow strictly forward.
+Derive an ordered dependency chain: each layer may import from the layers
+before it, never from one after it. (`api` may import `schemas` directly; that
+is not a violation. `schemas` importing `api` is.)
 
 Common patterns:
 
@@ -97,6 +99,9 @@ Packages that must only be used in one specific layer:
 | Secret manager | config / settings layer |
 
 Record as `RESTRICTED_PACKAGES` = list of (package, allowed_layer, remediation_hint).
+Use the full dotted package name as it is imported (`google.cloud.storage`, not
+`google`): a rule covers the package and its submodules, in every import
+spelling.
 
 ### 1.6 Identify forbidden packages
 
@@ -231,6 +236,13 @@ Use: `templates/core/scripts/check_architecture.py.tmpl`
 
 Fill `LAYERS`, `CROSS_CUTTING`, `RESTRICTED_PACKAGES`, `FORBIDDEN_PACKAGES`.
 
+This checker reads **Python imports only**. It resolves package-prefixed
+imports (`from app.db import models` → `db`; the `app` prefix is detected from
+the directory tree) and relative imports. For any other language, write a
+checker for that language that prints the same `BOUNDARY VIOLATION … REMEDIATION:`
+format, or generate none and say in the handoff that boundaries are not
+checked. Never wire the Python checker to files it cannot read.
+
 **Critical**: every violation must include a `REMEDIATION:` line with:
 - What is wrong
 - What to do instead (specific module/function to use)
@@ -242,7 +254,9 @@ Generic remediation messages defeat the purpose. Be specific.
 Use: `templates/core/tests/test_architecture.py.tmpl`
 
 Write one test per restricted package, one per forbidden package.
-Each assertion error must include a remediation instruction.
+Each assertion error must include a remediation instruction. The template
+imports the layer model and the import parser from `scripts/check_architecture.py`
+— do not copy the rules into the test file.
 
 #### scripts/check_style.py
 Use: `templates/core/scripts/check_style.py.tmpl`
@@ -300,7 +314,7 @@ Copy as-is — agent-agnostic, standard library only. Only `{{REPO_NAME}}` to fi
 - `capture_plan.py` — saves an approved plan-mode plan as an OKF exec plan
   (`status: draft`, `verified` by `human:<git user.email>`), then names any
   missing required section and any unresolved open question (advisory).
-  Called by the Claude Code ExitPlanMode hook.
+  Called by the Claude Code ExitPlanMode hook, which passes the plan on stdin.
 - `migrate_okf.py` — upgrades pre-OKF poise docs in place (`make migrate-docs`,
   dry run unless `APPLY=1`). Used by Phase U.
 
@@ -405,24 +419,35 @@ Source directory: `templates/agents/claude-code/`
 Files:
 - `.claude/settings.json` — hook registration (SessionStart / PostToolUse / PreToolUse / UserPromptSubmit / Stop)
 - `.claude/hooks/session_start.sh` — print the harness brief (rules + active plan) via `session_brief.py` (SessionStart)
-- `.claude/hooks/post_write.sh` — format → lint → arch check → style check (PostToolUse)
-- `.claude/hooks/pre_bash.sh` — block destructive commands (PreToolUse on Bash)
-- `.claude/hooks/pre_write_plan_gate.sh` — plan gate via `require_plan.py` (PreToolUse on Write/Edit/MultiEdit)
+- `.claude/hooks/post_write.sh` — format → lint → arch check → style check (PostToolUse on Write/Edit)
+- `.claude/hooks/pre_bash.sh` — block destructive commands and secret exposure (PreToolUse on Bash)
+- `.claude/hooks/pre_write_plan_gate.sh` — plan gate via `require_plan.py` (PreToolUse on Write/Edit)
 - `.claude/hooks/exit_plan_mode.sh` — shim for `capture_plan.py`: approved plan → `docs/exec-plans/active/` with OKF frontmatter (PostToolUse on ExitPlanMode)
 - `.claude/hooks/user_prompt_submit.sh` — plan directive + active-plan re-surface via `nudge_plan.py` (UserPromptSubmit)
 - `.claude/hooks/stop_check_plans.sh` — shim for `archive_plans.py --check`: asks the agent once to commit a fully checked plan (Stop)
-- `.claude/hooks/stop_nudge.sh` — docs-update nudge via `nudge_docs.py` (Stop)
+- `.claude/hooks/stop_nudge.sh` — docs-update nudge via `nudge_docs.py`, once per session (Stop)
 - `.claude/commands/sync-docs.md` — garbage collection sweep
 - `.claude/commands/plan.md` — manual fallback when plan mode isn't used
 
-Adapt `post_write.sh` to `LANGUAGE`. Each language block chains
-format → lint → arch check → style check:
-- Python: `ruff format` + `ruff check` + `check_architecture.py` + `check_style.py`
-- TypeScript: `prettier --write` + `eslint --fix` + `check_architecture.ts` + `check_style.ts`
-- Go: `gofmt -w` + `golangci-lint run` + arch + style equivalents
-- Rust: `rustfmt` + `cargo clippy` + arch + style equivalents
+Claude Code passes hook input as JSON on stdin and only shows the model what
+each event delivers (see `templates/agents/claude-code/ADAPTER.md`). Keep the
+templates' stdin parsing, `$CLAUDE_PROJECT_DIR` paths, and exit-2-with-stderr
+reporting exactly as written: a hook that prints findings to stdout and exits
+0 runs, but the model never sees the output.
 
-Also add to `pre_bash.sh` any `DEPLOY_TARGET`-specific dangerous commands.
+Adapt the three language blocks in `post_write.sh` to `LANGUAGE`, following
+the commented examples in the template (each finding is reported with `say`):
+- Python: `ruff format` + `ruff check` + `check_architecture.py`
+- TypeScript: `prettier --write` + `eslint` + the TypeScript architecture checker, if one was generated
+- Go: `gofmt -w` + `golangci-lint run` + the Go architecture checker, if one was generated
+- Rust: `rustfmt` + `cargo clippy` + the Rust architecture checker, if one was generated
+
+The style check is not a placeholder: `scripts/check_style.py` is regex-based
+and handles every extension in its `SOURCE_EXTENSIONS`.
+
+Also add to `pre_bash.sh` any `DEPLOY_TARGET`-specific dangerous commands, as
+`grep -E` patterns. Keep patterns narrow: a guard that blocks ordinary work
+gets switched off.
 
 #### Codex
 Generate if `AGENTS` includes Codex.
@@ -431,9 +456,11 @@ Source directory: `templates/agents/codex/`
 Files:
 - `WORKFLOW.md` — Symphony-compatible workflow definition
 - `.codex/config.toml` — registers SessionStart + UserPromptSubmit + Stop hooks
+  (event → matcher group → handler; keep the template's nesting)
 - `.codex/hooks/session_start.sh` — harness brief (calls `scripts/session_brief.py`)
 - `.codex/hooks/user_prompt_submit.sh` — plan directive + active-plan re-surface (calls `scripts/nudge_plan.py`)
-- `.codex/hooks/stop_nudge.sh` — docs-update nudge (calls `scripts/nudge_docs.py`)
+- `.codex/hooks/stop_nudge.sh` — docs-update nudge (calls `scripts/nudge_docs.py`;
+  prints JSON, because Codex rejects plain text from a Stop hook)
 
 The WORKFLOW.md documents the agent's expected workflow: read AGENTS.md,
 check exec-plans/active/, implement, run quality checks, do not open PR.
@@ -442,31 +469,35 @@ This file is versioned with the code so teams can evolve it.
 The hooks share logic with the Claude Code adapter via the scripts/
 directory — Codex calls the same `session_brief.py` / `nudge_plan.py` /
 `nudge_docs.py` so behaviour stays consistent across agents. The plan gate is
-enforced for Codex via the lefthook `plan-gate` (commit-time); Codex also has
-`PreToolUse` if you want edit-time blocking.
+enforced for Codex via the lefthook `plan-gate` (commit-time). Tell the user
+that Codex runs project hooks only in a trusted project and after they review
+them with `/hooks`.
 
 #### OpenCode
 Generate if `AGENTS` includes OpenCode.
 Source directory: `templates/agents/opencode/`
 
 Files:
-- `.opencode/opencode.json` — instructions config pointing to AGENTS.md
-- `.opencode/plugins/harness.ts` — post-write hooks (format → lint → arch → style);
-  `tool.execute.before` plan gate (calls `scripts/require_plan.py`) + bash guard;
-  best-effort `event` brief (`session_brief.py`) and plan nudge (`nudge_plan.py`);
-  `session.idle` docs nudge (`nudge_docs.py`)
+- `.opencode/opencode.json` — instructions config pointing to AGENTS.md. Do not
+  add permissions: the schema differs between OpenCode V1 and V2, and the wrong
+  one stops OpenCode from starting
+- `.opencode/plugins/harness.ts` — exports `PoiseHarness`: rules + live plan +
+  plan nudge in the system prompt (`session_brief.py`, `nudge_plan.py`);
+  `tool.execute.before` plan gate (`require_plan.py`) + bash guard;
+  `tool.execute.after` post-write checks appended to the tool result;
+  `session.idle` finished-plan and docs reminders
 - `.opencode/commands/sync-docs.md` — garbage collection
 - `.opencode/commands/plan.md` — execution plan creation
 
+Fill `OPENCODE_CHECKS_JSON` and `OPENCODE_ARCH_CHECK_JSON` exactly like the Pi
+adapter's `PI_CHECKS_JSON` / `PI_ARCH_CHECK_JSON` below (argv specs, `{file}`
+placeholder, `null` when no architecture checker exists for the language), and
+`DANGEROUS_PATTERNS_TS` / `SECRET_PATTERNS_TS` with regex literals or empty
+strings. Keep the plugin's shape: a named async export returning hooks as
+top-level keys. See `templates/agents/opencode/ADAPTER.md`.
+
 Note: OpenCode natively reads `.claude/skills/` — the harness generator
 skill itself is already available to OpenCode without additional setup.
-
-Note: OpenCode has no first-class `UserPromptSubmit` or `SessionStart`. The
-plan nudge and the brief are wired to the generic `event` hook on a best-effort
-basis; the guaranteed path for rules is the native `instructions: ["AGENTS.md"]`
-(which carries the "Read before you act" block). The plan GATE, however, is
-real here — `tool.execute.before` throws to block edits. See
-`templates/agents/opencode/ADAPTER.md` for the linked upstream issue.
 
 #### Pi
 Generate if `AGENTS` includes Pi.
@@ -545,6 +576,7 @@ Escape hatches (per session, env vars):
   POISE_NUDGE_PLAN=0   # silence the plan nudge
   POISE_NUDGE_DOCS=0   # silence the docs nudge
   POISE_GATE=0         # disable the plan gate (edit-time + commit-time)
+  POISE_CHECKS=0       # skip post-write checks (Claude Code, OpenCode)
 
 Add gc-report ignore (make gc and lefthook both write dot-prefixed reports,
 which the OKF checker skips):
@@ -629,12 +661,20 @@ and the docs are migrated to OKF.
 1. **Detect agents.** Infer `AGENTS` from the existing `.claude/`, `.codex/`,
    `.opencode/`, `.pi/` directories. Confirm with the user.
 2. **Refresh scripts.** Copy every `templates/core/scripts/*.py.tmpl` into
-   `scripts/` (fill `{{REPO_NAME}}`). Leave `check_architecture.py` and
-   `check_style.py` alone — they hold repo-specific rules.
+   `scripts/` (fill `{{REPO_NAME}}`). `check_architecture.py` and
+   `check_style.py` hold repo-specific rules: re-render them from the current
+   templates and carry the existing `LAYERS`, `CROSS_CUTTING`, package rules
+   and style settings over unchanged. Do the same for
+   `tests/test_architecture.py`, which now imports its rules from the linter.
 3. **Refresh adapters.** Regenerate the hook, command and prompt files for each
    agent from `templates/agents/<agent>/`, keeping any repo-specific values
    already filled in (checks, dangerous patterns). Delete files the current
-   templates no longer ship: `.pi/hooks/archive_plans.py`.
+   templates no longer ship: `.pi/hooks/archive_plans.py`. Harnesses from
+   poise 1.1 or older need this step even if they look fine: their Claude Code
+   `post_write.sh` / `pre_bash.sh` read environment variables Claude Code does
+   not set and never fired, their `.codex/config.toml` used an undocumented
+   hook shape, and their `.opencode/opencode.json` has a `permissions` block
+   that stops OpenCode 1.x from starting (remove it).
 4. **Makefile.** Add the `check-docs`, `docs-index` and `migrate-docs` targets,
    update the `plan` target, and change `make gc` to write
    `docs/.gc-report-*.md`. Keep every other existing target. Replace
