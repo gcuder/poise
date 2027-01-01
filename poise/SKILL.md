@@ -1,6 +1,6 @@
 ---
 name: poise
-version: "2.2.0"
+version: "2.3.0"
 description: >
   Keep coding agents on your project's rules. Poise reads your repository,
   writes its rules into AGENTS.md, and sets up hooks that check every edit,
@@ -28,6 +28,8 @@ What a repository gets:
 - **A plan before big changes:** the third source file edited in one task is
   stopped until a written plan exists.
 - **A guard on shell commands:** blocks slips such as `rm -rf /` or printing `.env`.
+- **slop-guard, if switched on:** rules against low-evidence code and code
+  smells, for Python, TypeScript and JavaScript.
 - **The same checks at commit,** for agents and people alike.
 
 It works the same in Claude Code, Codex, OpenCode and Pi, and every rule lives in
@@ -51,14 +53,15 @@ python3 <skill>/scripts/poise.py detect  --repo <repo> [--write]
 python3 <skill>/scripts/poise.py init    --repo <repo>
 python3 <skill>/scripts/poise.py doctor  --repo <repo>
 python3 <skill>/scripts/poise.py upgrade --repo <repo> [--dry-run] [--force]
+python3 <skill>/scripts/poise.py slop    --repo <repo>
 ```
 
 `<skill>` is this skill's directory. Do not copy or fill templates by hand:
 write your decisions into `poise.json` and run the script.
 
 **Every rule is data.** The generated repo has one `poise.json` at its root:
-layers, package rules, style limits, post-edit commands, command-guard
-patterns, plan-gate settings. The scripts in `scripts/` and all four agent
+layers, package rules, style limits, post-edit commands, slop-guard groups,
+command-guard patterns, plan-gate settings. The scripts in `scripts/` and all four agent
 adapters read it. Nothing repo-specific is written into a script or a hook.
 
 **Upgrade mode.** If the target repo already has `AGENTS.md` and
@@ -206,6 +209,47 @@ can accept all defaults with one word.
 
 Record as `STYLE_INVARIANTS` (the `style` section of `poise.json`).
 
+### 1.8a slop-guard
+
+slop-guard is poise's own set of lint rules for Python, TypeScript and
+JavaScript. They reject code that proves less than it could: a parameter typed
+`Any` or `unknown`, a cast nothing checked, an exception swallowed in silence,
+a method too long to follow, the same block copied twice. It is **off until
+the user picks rule groups**. Skip this step for a repo in another language.
+
+1. Count first. `poise.py slop --repo <repo>` runs every rule and prints the
+   findings per group and rule. It writes nothing.
+2. Show the user the totals per group and ask which groups to switch on:
+
+   | Group | What it catches | Languages |
+   |---|---|---|
+   | `evidence` | untyped inputs and returns, unchecked casts, swallowed exceptions, module mocking | Python, TS/JS |
+   | `correctness` | code that misbehaves at runtime: bare `except`, mutable defaults, shadowed builtins | Python |
+   | `security` | `exec` | Python |
+   | `maintainability` | `global`, wildcard imports, single-letter names | Python |
+   | `readability` | comparisons to `None` and `True`, loops that should be comprehensions | Python |
+   | `performance` | membership tests against a list or tuple | Python |
+   | `smells` | long methods and parameter lists, large classes, duplicate code, feature envy | Python, TS/JS |
+   | `effect` | Effect service constructors imported directly | TS, only with Effect |
+
+   Say what the numbers mean: every finding in an edited file is reported,
+   old ones included, and `make check` fails while any is left. So a group
+   with hundreds of findings turns each small edit into a cleanup. Suggest
+   the groups that are clean or nearly clean, with `evidence`, `correctness`
+   and `security` as the usual start, and offer a cleanup plan for the rest.
+   The choice is the user's: never switch a group on, or leave one out, to
+   make the numbers look better.
+3. TypeScript and JavaScript rules run through the project's own `oxlint`,
+   with `@oxlint/plugins` next to it. If the count says they are missing, ask
+   before adding them as development dependencies with the repo's package
+   manager. poise does not use or change the project's lint configuration,
+   and the project does not have to lint with oxlint otherwise.
+
+Record as `slop_guard` in `poise.json`: `groups`, plus `ignore` (rules the user
+decided against), `options` (limits, e.g.
+`{"no-long-parameter-list": {"max_parameters": 5}}`) and `tests` (`true` to
+check test files too; they are left out by default).
+
 Ask about the command guard too: it blocks `rm -rf` on root-like targets,
 `DROP TABLE|DATABASE`, and commands that print `.env` files or secret
 variables. Add `DEPLOY_TARGET`-specific patterns under `guard.dangerous` (e.g.
@@ -265,6 +309,9 @@ Style invariants:
 References to seed:
   {{REFERENCES_SEED_SUMMARY or "(none)"}}
 
+slop-guard:
+  {{GROUPS_SWITCHED_ON or "off"}}   ({{N}} findings today in those groups)
+
 Existing commands:
   test:   {{TEST_CMD}}
   lint:   {{LINT_CMD}}
@@ -314,6 +361,7 @@ Write the confirmed discovery into `<repo>/poise.json` (start from
     {"extensions": [".py"], "command": "ruff", "args": ["format", "{file}"]},
     {"extensions": [".py"], "command": "ruff", "args": ["check", "{file}"]}
   ],
+  "slop_guard": {"groups": ["evidence", "correctness", "security"], "ignore": [], "options": {}, "tests": false},
   "guard": {"dangerous": [], "secrets": []},
   "plan_gate": {"threshold": 2, "stale_days": 30, "commit": "agent", "review": false},
   "docs": {"frontmatter": true}
@@ -343,7 +391,10 @@ It validates `poise.json`, then writes:
 
 - **Managed files** — rewritten by every `upgrade`, never edited by hand:
   `scripts/*.py`, `poise.mk`, `tests/test_architecture.py` and
-  `tests/test_style.py` (Python repos), and each agent's adapter files.
+  `tests/test_style.py` (Python repos), and each agent's adapter files. While
+  `slop_guard.groups` is not empty, also the rules in `scripts/slop_guard/`:
+  the Python checker, and the Oxlint plugin if the repo has TypeScript or
+  JavaScript source. Emptying `groups` and running `upgrade` removes them.
 - **Your files** — written once, never overwritten: `AGENTS.md`, `CLAUDE.md`,
   `docs/**`, `Makefile`, `lefthook.yml`, `WORKFLOW.md` (Codex).
 - **Merged files** — existing content is kept, poise adds its part:
@@ -359,7 +410,8 @@ What the scripts in `scripts/` do (all standard library, all read `poise.json`):
 |---|---|
 | `check_architecture.py` | Boundary linter: layer order, restricted and forbidden packages. Python, TS/JS, Go, Rust |
 | `check_style.py` | File size, banned logging calls, naming and component rules. Any language |
-| `post_edit.py` | Runs `checks`, then both linters, on files an agent just edited. Called by every adapter and by lefthook |
+| `check_slop.py` | slop-guard: runs the rules in `scripts/slop_guard/` on Python, TypeScript and JavaScript. `--count` and `--rules` report without failing |
+| `post_edit.py` | Runs `checks`, then both linters and slop-guard, on files an agent just edited. Called by every adapter and by lefthook |
 | `guard_command.py` | Command guard. Called by every adapter before a shell command |
 | `require_plan.py` | Plan gate: edit-time (`--pretooluse`) and commit-time (`--staged`) |
 | `session_brief.py` | Rules from `AGENTS.md` + the live plan, printed at session start |
@@ -381,6 +433,11 @@ comments next to them:
   each enabled style rule, plus error-handling, secrets and test conventions.
   Every `See docs/conventions.md#…` anchor used in a `remediation` must resolve
   to a section here, including `#secrets` (the command guard points at it).
+  With slop-guard on, keep its section and add one ✅/❌ pair from this repo's
+  own code for the rule that fired most in the count. If a linter, formatter
+  or type checker of the project covers `scripts/` (`ruff`, `mypy`, `eslint`,
+  `prettier`, `tsc` with no `include`), exclude `scripts/slop_guard/` in that
+  tool's own config: the files are managed by poise.
 - **docs/workflows.md** — prerequisites, setup, test variants, deploy.
 - **docs/quality.md** — `TAGS`; add one known-gap row per forbidden package.
 - **AGENTS.md** — already filled from `poise.json`. Read it once; keep it under
@@ -485,6 +542,8 @@ Install the commit hooks:
 Run the checks (expect violations in existing code — they are useful signal):
   make check
 
+{{Only if slop-guard is on: slop-guard checks <groups>. See what the other groups would report: python3 scripts/check_slop.py --count}}
+
 {{Only if plan_gate.review is on: Plans open in your browser for approval. Over SSH, run: make review}}
 
 Try it:
@@ -514,6 +573,7 @@ Known limitations:
 - The layer model was inferred — check it matches how the team thinks about the code
 - docs/quality.md and docs/product-specs/ start empty
 - {{Boundaries are not checked for <language> files | No formatter or linter is configured in `checks`}}
+- {{slop-guard is off | slop-guard reports every finding in an edited file, old ones included: <N> are left in the groups switched on}}
 - The command guard and the plan gate are seat belts against slips, not a sandbox
 ```
 
@@ -585,7 +645,9 @@ changes nothing the second time.
    these lived inside `.claude/hooks/post_write.sh`, `pre_bash.sh`, the Pi
    extension and the OpenCode plugin: read the old files, copy the format and
    lint commands into `checks` and any project guard patterns into `guard`,
-   then confirm with the user.
+   then confirm with the user. A harness from before poise 2.3 has no
+   `slop_guard`: it stays off. Offer it as in §1.8a, and if the user picks
+   groups, write them to `poise.json` before the next step.
 3. **Upgrade.** `python3 <skill>/scripts/poise.py upgrade --repo <repo>`. It
    rewrites the managed files, merges the agent settings, removes files poise
    no longer ships, and leaves `AGENTS.md`, `docs/`, `Makefile` and

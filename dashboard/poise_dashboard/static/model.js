@@ -199,7 +199,7 @@ export function story(plan) {
 
 // ── what needs attention ────────────────────────────────────────────────────
 
-export const findings = (quality) => (quality ? [...quality.boundaries.violations, ...quality.style.violations] : []);
+export const findings = (quality) => (quality ? [...quality.boundaries.violations, ...quality.style.violations, ...(quality.slop?.violations ?? [])] : []);
 // Plans have their own rows, so the sweep's plan findings are not said twice.
 export const docFindings = (quality) => (quality ? quality.docs.flatMap((group) => group.findings).filter((item) => !item.code.startsWith("PLAN_")) : []);
 

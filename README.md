@@ -68,7 +68,7 @@ The installer copies one folder, `poise/`, into `~/.claude/skills/` (Claude Code
 
 **Before a big change,** the third source file edited in one task is stopped until a plan exists: a checklist file in your repo that you can read and the next session can pick up. Tests and docs never count.
 
-**After every edit,** your formatter and linter run, then poise's two checks: which parts of the code may use which, and your style limits. Each finding ends with what to do instead:
+**After every edit,** your formatter and linter run, then poise's own checks: which parts of the code may use which, your style limits, and [slop-guard](#slop-guard) if you switched it on. Each finding ends with what to do instead:
 
 ```
 BOUNDARY VIOLATION app/db/models.py:14
@@ -100,11 +100,56 @@ Everything poise enforces is data in `poise.json`. To change a rule, edit it. No
 
 | Command | What it does |
 |---|---|
-| `make check` | Runs both checks. Point CI at this |
+| `make check` | Runs the checks. Point CI at this |
 | `make plan name=add-search` | Starts a plan from the template |
 | `make review` | Opens a plan for approval, if [plan review](#questions) is on |
 | `make gc` | Reports finished plans, stale docs and broken links |
 | Say `upgrade harness` | Updates the harness to a newer poise. Your rules and docs are kept. `poise upgrade` in your terminal does it too, and `poise doctor` lists what is missing |
+
+### slop-guard
+
+The boundary and style checks look at where code sits and how long it gets. slop-guard looks at the code itself: an input typed `Any`, a cast nothing verified, an exception swallowed in silence, the same block copied twice. Over 100 rules for Python, TypeScript and JavaScript, in groups you switch on:
+
+```json
+{
+  "slop_guard": {"groups": ["evidence", "correctness", "security"]}
+}
+```
+
+It is off until you pick groups. When you generate a harness, poise counts what each group would report in your code, shows you the numbers and asks. A finding reads like the others:
+
+```
+SLOP VIOLATION app/db/models.py:4
+  no-any-parameters: Parameter `payload` leaves input unparsed.
+  REMEDIATION: Accept a named domain type and validate the payload at the
+               I/O boundary before calling this function.
+```
+
+<details>
+<summary>The groups, and what to know before switching them on</summary>
+
+<br>
+
+| Group | What it catches | Languages |
+|---|---|---|
+| `evidence` | Untyped inputs and returns, unchecked casts, swallowed exceptions | Python, TypeScript, JavaScript |
+| `correctness` | Bare `except`, mutable default arguments, shadowed builtins | Python |
+| `security` | `exec` | Python |
+| `maintainability` | `global`, wildcard imports, single-letter names | Python |
+| `readability` | Comparisons to `None` and `True`, loops that should be comprehensions | Python |
+| `performance` | Membership tests against a list or tuple | Python |
+| `smells` | Long methods and parameter lists, large classes, duplicate code | Python, TypeScript, JavaScript |
+| `effect` | Effect service constructors imported directly | TypeScript with Effect |
+
+| | |
+|---|---|
+| Count first | `python3 scripts/check_slop.py --count` shows what every group would report. `--rules` lists the rules |
+| Old code | Every finding in an edited file is reported, old ones too. Start with the groups that are clean, and clean up for the rest |
+| One rule too many | Name it under `ignore`. Limits go under `options`, such as `{"no-long-parameter-list": {"max_parameters": 5}}` |
+| After changing groups | Say `upgrade harness`. The rules are written to `scripts/slop_guard/`, and removed when you empty the list |
+| TypeScript and JavaScript | Need `oxlint` and `@oxlint/plugins` in your project. Your own lint configuration is not read or changed |
+
+</details>
 
 ### See it all in your browser
 
@@ -133,6 +178,7 @@ poise.json          your rules
 AGENTS.md           what the agent reads first (under 100 lines)
 docs/               architecture, conventions, workflows, decisions, plans
 scripts/            the checks, as small Python scripts with no dependencies
+scripts/slop_guard/ slop-guard's rules, only while it is switched on
 poise.mk            make targets, included from your Makefile
 lefthook.yml        commit and push checks
 .claude/ .codex/ .opencode/ .pi/     a thin adapter for each agent you use
@@ -157,6 +203,7 @@ All four agents get the same behaviour from the same scripts.
 |---|---|
 | Which parts of the code may use which | Python, TypeScript, JavaScript, Go, Rust |
 | File size, logging, naming | Any |
+| [slop-guard](#slop-guard) | Python, TypeScript, JavaScript |
 | Plans, docs, commit checks | Any |
 
 For a language it cannot read, poise says so. It never reports a check it did not run as passing.

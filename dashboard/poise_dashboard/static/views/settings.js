@@ -15,6 +15,9 @@ const clear = () => { edits.clear(); errors.clear(); };
 const AGENTS = [["claude-code", "Claude Code"], ["codex", "Codex"], ["opencode", "OpenCode"], ["pi", "Pi"]];
 const COMMANDS = [["run", "Run"], ["test", "Test"], ["lint", "Lint"], ["typecheck", "Check types"], ["format", "Format"], ["deploy", "Deploy"]];
 const KINDS = [["class", "Classes"], ["function", "Functions"], ["filename", "File names"]];
+const SLOP_GROUPS = [["evidence", "Evidence: untyped inputs, unchecked casts, swallowed exceptions"], ["correctness", "Correctness: code that misbehaves at runtime (Python)"], ["security", "Security (Python)"],
+  ["maintainability", "Maintainability (Python)"], ["readability", "Readability (Python)"], ["performance", "Performance (Python)"],
+  ["smells", "Code smells: long methods, large classes, duplicate code"], ["effect", "Effect services (TypeScript)"]];
 const and = (list, word = "and") => list.join(", ").replace(/, ([^,]*)$/, ` ${word} $1`);
 
 // What can be set. A block is a heading with its fields; a list of rows is edited in a dialog, one row at a time.
@@ -42,7 +45,11 @@ const GROUPS = [["General", [
     { path: "style.naming_rules", title: "Naming", add: "Add rule", none: "No naming rules configured.", over: "Naming rule", name: (row) => `${KINDS.find(([key]) => key === (row.check ?? "class"))?.[1] ?? row.check} in ${row.glob}`, text: (row) => `Must match ${row.symbol_regex}. ${row.hint ?? ""}`, blank: { glob: "", symbol_regex: "", check: "class", hint: "" },
       columns: [{ key: "glob", label: "In files", placeholder: "app/services/*.py" }, { key: "check", label: "Applies to", kind: "choice", options: KINDS, fallback: "class" }, { key: "symbol_regex", label: "Regular expression it must match" }, { key: "hint", label: "Message when it does not" }] },
     { path: "style.component_rules", title: "Required code", add: "Add rule", none: "No required snippets configured.", over: "Required code", name: (row) => row.glob, text: (row) => `Must contain ${row.required}. ${row.hint ?? ""}`, blank: { glob: "", required: "", hint: "" },
-      columns: [{ key: "glob", label: "In files" }, { key: "required", label: "Regular expression for the code they must contain" }, { key: "hint", label: "Message when it is missing" }] }] }]],
+      columns: [{ key: "glob", label: "In files" }, { key: "required", label: "Regular expression for the code they must contain" }, { key: "hint", label: "Message when it is missing" }] }] },
+  { id: "slop", sign: "ban", title: "slop-guard", lede: "Rules against code that proves less than it could, for Python, TypeScript and JavaScript. Off until a group is enabled.", blocks: [
+    { title: "Rule groups", hint: "Every finding in an edited file is reported, old ones too. Start with the groups that find nothing.", fields: [{ path: "slop_guard.groups", kind: "several", label: "Rule groups", options: SLOP_GROUPS, bare: true }] },
+    { title: "Exceptions", fields: [{ path: "slop_guard.ignore", kind: "words", label: "Rules left out", hint: "Names of rules that are not checked.", placeholder: "no-runtime-isinstance" },
+      { path: "slop_guard.tests", kind: "toggle", label: "Check test files", hint: "Tests are left out unless this is on." }], ways: [["#/quality?at=slop", "View slop-guard findings"]] }] }]],
 ["Agent workflow", [
   { id: "plans", sign: "list-checks", title: "Plan approval", lede: "Set when an agent must stop and ask for approval.", blocks: [
     { fields: [{ path: "plan_gate.threshold", kind: "number", label: "Files allowed without a plan", unit: "files", hint: "An agent can edit this many source files in one task. The next one requires a plan." },

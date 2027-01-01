@@ -42,6 +42,12 @@ DEFAULTS: dict = {
     # string; {file} becomes the absolute path as one argument.
     "checks": [],                # [{"extensions": [".py"], "command": "ruff", "args": ["format", "{file}"]}]
     "check_timeout_seconds": 120,
+    # slop-guard: rules against low-evidence code and code smells, for Python,
+    # TypeScript and JavaScript. Off while `groups` is empty. Groups: evidence,
+    # correctness, maintainability, readability, security, performance, smells,
+    # effect. Run poise's `upgrade` after switching it on or off: it writes or
+    # removes the rules in scripts/slop_guard/. See scripts/check_slop.py.
+    "slop_guard": {"groups": [], "ignore": [], "options": {}, "tests": False},
     # Extra command-guard patterns (regular expressions), added to the built-ins.
     "guard": {"dangerous": [], "secrets": []},
     # review: true — a plan opens the gate only once a person approved it in the

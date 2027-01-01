@@ -327,8 +327,34 @@ def finding(text: str) -> dict:
             "text": re.sub(r"^[\s.:\u2014\u2192-]+", "", said[where.end():] if where else said).strip()}
 
 
+def slop_guard() -> dict:
+    """What slop-guard finds with the groups switched on, as `make check-slop` does."""
+    found = {"on": False, "groups": [], "files": 0, "violations": [], "notes": []}
+    try:
+        import check_slop
+    except ImportError:  # a harness from before slop-guard
+        return found
+    if not check_slop.ON:
+        return found
+    found.update(on=True, groups=[str(group) for group in check_slop.GIVEN.get("groups") or []])
+    if check_slop.runner is None:
+        found["notes"] = ["Its rules are not in scripts/slop_guard/ yet. Say “upgrade harness” to your agent."]
+        return found
+    files = check_slop.source_files()
+    findings, blocked, skipped = check_slop.findings(files, check_slop.SETTINGS)
+    said = lambda note: note.splitlines()[0].removeprefix("POISE: ")  # noqa: E731
+    found.update(files=len(files), violations=[_named(violation(check_slop.render(item))) for item in findings],
+                 notes=[said(note) for note in [*blocked, *skipped]])
+    return found
+
+
+def _named(item: dict) -> dict:
+    """The rule's name set as code, so the page does not take it for the start of a sentence."""
+    return {**item, "text": re.sub(r"^([a-z0-9-]+): ", r"`\1`: ", item["text"])}
+
+
 def quality() -> dict:
-    """Runs both checks and the doc sweep, as `make check` and `make gc` do."""
+    """Runs the checks and the doc sweep, as `make check` and `make gc` do."""
     import _source
     import check_architecture as arch
     import check_style as style
@@ -351,6 +377,7 @@ def quality() -> dict:
         styled += map(violation, style.check_file(path))
         sizes.append({"path": _source.rel(path).as_posix(), "lines": sum(1 for _ in path.open("rb"))})
     return {
+        "slop": slop_guard(),
         "layers": [{"name": name, "files": counts.get(name, 0)} for name in order],
         "cross_cutting": [{"name": name, "files": counts.get(name, 0)} for name in sorted(cross)],
         "imports": [{"from": a, "to": b, "count": n, "allowed": not (a in order and b in order and order.index(b) > order.index(a))}

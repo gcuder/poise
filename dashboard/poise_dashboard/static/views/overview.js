@@ -55,12 +55,13 @@ function checks(quality, problem) {
   const card = (...inside) => section("checks", "Code quality", all("#/quality", "All checks"), el("div", { class: "card" }, inside));
   if (problem) return card(el("p", {}, "The checks could not run. ", problem));
   if (!quality) return card(el("p", { class: "lede" }, "Checking the code…"));
-  const code = findings(quality), imports = quality.boundaries.violations.length, style = quality.style.violations.length, docs = docFindings(quality).filter((item) => item.code !== "OKF_STALE").length, cross = quality.cross_cutting.map((item) => item.name);
+  const code = findings(quality), imports = quality.boundaries.violations.length, style = quality.style.violations.length, docs = docFindings(quality).filter((item) => item.code !== "OKF_STALE").length, slop = quality.slop?.on ? quality.slop.violations.length : null, cross = quality.cross_cutting.map((item) => item.name);
   const line = (sign, text, to) => el("a", { class: "line", href: to }, icon(sign), el("span", {}, text), icon("chevron-right"));
   return card(el("div", { class: "title" }, el("h3", {}, code.length ? plural(code.length, "finding") : "No findings"), code.length > 0 && copier("Copy for agent", () => brief(code))),
     quality.layers.length ? el("div", { class: "order" }, el("p", { class: imports ? "fault" : "fine" }, icon(imports ? "triangle-alert" : "circle-check"), imports ? plural(imports, "invalid import") : "Every import is allowed"), layerBoxes(quality),
       el("p", { class: "sub" }, `Layers may only import from the left${cross.length ? ` or from ${cross.join(", ")}` : ""}.`)) : el("p", { class: "sub" }, "No layers are set yet, so imports are not checked. ", el("a", { href: "#/settings/layers" }, "Add them in Settings"), "."),
-    line("code-xml", style ? plural(style, "style violation") : "No style violations", "#/quality?at=style"), docs > 0 && line("file-text", `${plural(docs, "problem")} in the docs`, "#/quality?at=docs"));
+    line("code-xml", style ? plural(style, "style violation") : "No style violations", "#/quality?at=style"),
+    slop !== null && line("ban", slop ? plural(slop, "slop-guard finding") : "No slop-guard findings", "#/quality?at=slop"), docs > 0 && line("file-text", `${plural(docs, "problem")} in the docs`, "#/quality?at=docs"));
 }
 function activity(repo) {
   return repo.commits.length > 0 && section("activity", "Recent activity", null, el("ul", { class: "feed" }, repo.commits.slice(0, 3).map((commit) => {

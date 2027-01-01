@@ -17,14 +17,17 @@ from pathlib import Path
 AGENTS = ("claude-code", "codex", "opencode", "pi")
 COMMIT_MODES = ("agent", "block")
 # Poise reads these while it writes files. Everything else counts from the next edit on.
-ON_UPGRADE = ("repo_name", "description", "language", "agents", "commands", "plan_gate.review")
+ON_UPGRADE = ("repo_name", "description", "language", "agents", "commands", "plan_gate.review", "slop_guard.groups")
+# The rule groups of slop-guard, as poise's generator knows them (a test compares the two).
+SLOP_GROUPS = ("evidence", "correctness", "maintainability", "readability", "security", "performance", "smells", "effect")
 # AGENTS.md repeats these rules in words, and it is the user's own file.
 IN_PROSE = ("layers", "cross_cutting", "restricted_packages", "forbidden_packages", "style")
 EDITABLE = {
     "repo_name", "description", "language", "agents", "layers", "cross_cutting", "restricted_packages", "forbidden_packages",
     "style.max_file_lines", "style.source_extensions", "style.banned_logging", "style.logger_hint", "style.naming_rules",
     "style.component_rules", "commands.run", "commands.test", "commands.lint", "commands.typecheck", "commands.format",
-    "commands.deploy", "checks", "check_timeout_seconds", "guard.dangerous", "guard.secrets", "plan_gate.threshold",
+    "commands.deploy", "checks", "check_timeout_seconds", "slop_guard.groups", "slop_guard.ignore", "slop_guard.tests",
+    "guard.dangerous", "guard.secrets", "plan_gate.threshold",
     "plan_gate.stale_days", "plan_gate.commit", "plan_gate.review", "docs.frontmatter",
 }
 
@@ -158,6 +161,18 @@ def problems(config: dict) -> dict[str, str]:
     for path in ("guard.dangerous", "guard.secrets"):
         for pattern in value_of(path) or []:
             note(path, _pattern(pattern) and f"{pattern}: {_pattern(pattern)}")
+    slop = config.get("slop_guard")
+    if slop is not None and not isinstance(slop, dict):
+        note("slop_guard.groups", "slop_guard must hold groups, ignore and options.")
+    elif slop is not None:
+        groups, ignore, options = slop.get("groups", []), slop.get("ignore", []), slop.get("options", {})
+        note("slop_guard.groups", _words(groups, empty=True)
+             or ("" if set(groups) <= set(SLOP_GROUPS) else f"Use any of: {', '.join(SLOP_GROUPS)}."))
+        note("slop_guard.ignore", _words(ignore, empty=True))
+        if not isinstance(options, dict) or not all(isinstance(value, dict) for value in options.values()):
+            note("slop_guard.ignore", "slop_guard.options must map a rule name to its options. Fix it in poise.json.")
+        if "tests" in slop and not isinstance(slop["tests"], bool):
+            note("slop_guard.tests", "Must be on or off.")
     for path, least in (("style.max_file_lines", 1), ("plan_gate.threshold", 0), ("plan_gate.stale_days", 1), ("check_timeout_seconds", 1)):
         value = value_of(path)
         if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < least):
