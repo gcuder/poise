@@ -102,6 +102,14 @@ Everything poise enforces is data in `poise.json`. To change a rule, edit it. No
 | `make gc` | Reports finished plans, stale docs and broken links |
 | Say `upgrade harness` | Updates the harness to a newer poise. Your rules and docs are kept |
 
+### See it all in your browser
+
+The [dashboard](dashboard/) shows your docs, plans, findings and rules on one page. Review a plan there, or change `poise.json` in a form that shows the exact change before saving. Inside your project:
+
+```bash
+uvx --from "git+https://github.com/gcuder/poise#subdirectory=dashboard" poise-dashboard
+```
+
 <details>
 <summary>Turning parts off</summary>
 

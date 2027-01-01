@@ -1,0 +1,35 @@
+/* The look of every plan. The page and the agent's figures share this sheet. */
+:root {
+  --plane: #f6f7f9; --surface: #ffffff; --ink: #16181d; --ink-2: #5d6370; --line: #e3e6eb; --axis: #c3c8d0;
+  --accent: #257de0; --accent-soft: #84b9f3; --wash: #eef4fd; --on-accent: #ffffff;
+  --loss: #ec4647; --loss-wash: #fdf0f0; --orange: #f47230; --green: #00b894; --good-text: #006c10; --bad-text: #b42324;
+  --font-display: "Newsreader", Georgia, "Times New Roman", serif;
+  --font-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --plane: #0b0b0b; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c; --line: #303030; --axis: #474747;
+    --accent: #338ced; --accent-soft: #1757ac; --wash: #14253b;
+    --loss: #eb6263; --loss-wash: #331a1b; --orange: #e76624; --green: #00a888; --good-text: #53c556; --bad-text: #f08a8a;
+    color-scheme: dark;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; color: var(--ink); font: 400 16px/1.55 var(--font-body); -webkit-text-size-adjust: 100%; }
+code { font: 500 .9em var(--font-mono); background: var(--wash); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere; }
+svg text { font-family: var(--font-body); font-size: 13px; fill: currentColor; }
+.box { padding: 12px 14px; border: 1.5px solid var(--axis); border-radius: 8px; background: var(--surface); fill: var(--surface); stroke: var(--axis); stroke-width: 1.5; }
+.new { border-color: var(--accent); background: var(--wash); fill: var(--wash); stroke: var(--accent); }
+.gone { border-style: dashed; background: none; fill: none; stroke-dasharray: 4 4; color: var(--ink-2); }
+:is(.box, .new, .gone) :is(text, tspan), text { stroke: none; }
+.flow { fill: none; stroke: currentColor; stroke-width: 1.5; }
+.arrow { position: relative; flex: 1 0 28px; align-self: center; display: block; min-width: 28px; height: 1.5px; margin: 0 6px; background: var(--ink-2); }
+.arrow::after { content: ""; position: absolute; right: 0; top: -3px; width: 6px; height: 6px; border: solid var(--ink-2); border-width: 1.5px 1.5px 0 0; transform: rotate(45deg); }
+@media (max-width: 600px) { .arrow { flex: none; width: 1.5px; min-width: 0; height: 24px; margin: 4px auto; } .arrow::after { right: -2.5px; top: auto; bottom: 0; transform: rotate(135deg); } }
+.sub { color: var(--ink-2); font-size: 13px; } text.sub { fill: var(--ink-2); font-size: 12px; }
+.chip { display: inline-block; padding: 1px 8px; border: 1.5px solid var(--accent); border-radius: 999px; font-size: 13px; font-weight: 500; white-space: nowrap; }
+.chip.gone { border-color: var(--axis); text-decoration: line-through; }
+.pill { display: inline-block; padding: 1px 8px; border: 1px solid var(--axis); border-radius: 999px; color: var(--ink-2); font-size: 11px; font-weight: 600; line-height: 1.5; white-space: nowrap; }
+.pill.new { border-color: var(--accent); color: var(--ink); background: var(--wash); }

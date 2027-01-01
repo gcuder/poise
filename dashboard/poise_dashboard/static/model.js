@@ -1,0 +1,169 @@
+// What the dashboard knows, and the questions views ask about it.
+// Pure functions over the server's answers: no DOM, no network.
+
+import { anchor, parse, plain } from "./markdown.js";
+
+const parsed = new WeakMap();
+/** A document's blocks. Parsed once: the server sends new objects when a file changes. */
+export function blocksOf(doc) {
+  if (!parsed.has(doc)) parsed.set(doc, parse(doc.body));
+  return parsed.get(doc);
+}
+
+/** Where each type of document is listed. Types this does not name get a group of their own. */
+const GROUPS = { Architecture: "Guides", Conventions: "Guides", Workflow: "Guides", "Quality Register": "Guides",
+  Decision: "Decisions", "Product Spec": "Specs", Reference: "References", "Exec Plan": "Plans", "": "Other" };
+const ORDER = ["Guides", "Decisions", "Specs", "Plans", "References"];
+const GUIDES = ["AGENTS.md", "docs/architecture.md", "docs/conventions.md", "docs/workflows.md", "docs/quality.md"];
+
+export const TRUST = {
+  "human-reviewed": { label: "Reviewed by a person", short: "Reviewed" },
+  "machine-confirmed": { label: "Confirmed automatically", short: "Confirmed" },
+  unverified: { label: "Not reviewed", short: "Not reviewed" },
+};
+
+/** What a document is called in lists. AGENTS.md is known by its file name, and a decision
+ *  by what it says: "ADR 0002: Stripe sits behind one module" → "Stripe sits behind one module". */
+export const nameOf = (doc) => (doc.kind === "entry" ? doc.path : doc.title.replace(/^ADR[ -]?\d+\s*[:.–—-]\s*(?=\S)/i, ""));
+
+export const groupOf = (doc) => (doc.kind === "entry" ? "Guides" : GROUPS[doc.type] ?? `${doc.type}${doc.type.endsWith("s") ? "" : "s"}`);
+
+/** Documents a person would read: no generated listings, no templates. */
+export const concepts = (repo) => repo.documents.filter((doc) => doc.kind === "concept" || doc.kind === "entry");
+
+export function grouped(docs) {
+  const groups = new Map();
+  for (const doc of docs) groups.set(groupOf(doc), [...(groups.get(groupOf(doc)) ?? []), doc]);
+  const rank = (name) => { const n = ORDER.indexOf(name); return n < 0 ? (name === "Other" ? 99 : 50) : n; };
+  const place = (doc) => { const n = GUIDES.indexOf(doc.path); return n < 0 ? 99 : n; };
+  return [...groups].sort(([a], [b]) => rank(a) - rank(b) || a.localeCompare(b))
+    .map(([name, list]) => ({ name, docs: list.sort((a, b) => place(a) - place(b) || a.path.localeCompare(b.path)) }));
+}
+
+export const find = (repo, path) => repo.documents.find((doc) => doc.path === path);
+export const planDoc = (repo, plan) => find(repo, plan.path);
+
+/** The page that shows a file of the repository, or "" when none does. */
+export function href(repo, path, at = "") {
+  const plan = repo.plans.find((item) => item.path === path);
+  if (plan) return `#/plans/${encodeURIComponent(plan.slug)}`;
+  return find(repo, path) ? `#/read/${path.split("/").map(encodeURIComponent).join("/")}${at ? `?at=${encodeURIComponent(at)}` : ""}` : "";
+}
+/** A link written in a document → the file it means, from the repository's root. */
+export function resolve(from, to) {
+  const [path, at = ""] = to.split("#");
+  if (!path) return { path: from, at };
+  const base = path.startsWith("/") ? ["docs"] : from.split("/").slice(0, -1);
+  let name = path;
+  try { name = decodeURIComponent(path); } catch { /* a stray % is part of the name */ }
+  for (const part of name.split("/")) {
+    if (part === "..") base.pop();
+    else if (part && part !== ".") base.push(part);
+  }
+  return { path: base.join("/"), at };
+}
+export const linkedFrom = (repo, path) => concepts(repo).filter((doc) => doc.links.some((link) => link.path === path));
+
+// ── plans ───────────────────────────────────────────────────────────────────
+
+/** One word on where a plan stands, and whether it is the reader's turn. */
+export function standing(plan) {
+  const { review, state } = plan;
+  if (!plan.active) return { key: "completed", label: "Completed" };
+  if (state === "finished") return { key: "finished", label: "All steps done" };
+  if (state === "stale") return { key: "stale", label: `No change for ${plan.age_days} days` };
+  if (review) {
+    if (review.current && review.status === "pending") return { key: "waiting", label: "Waiting for you", yours: true };
+    if (review.current && review.status === "changes_requested") return { key: "revising", label: "Being revised" };
+    if (review.current && review.status === "cancelled") return { key: "cancelled", label: "Review cancelled" };
+    if (review.approval === "changed") return { key: "unapproved", label: "Changed after approval", yours: true };
+    if (review.approval !== "approved") return { key: "unapproved", label: "Not approved", yours: true };
+  }
+  return { key: "live", label: "In progress" };
+}
+export const progress = (plan) => ({ done: plan.steps.filter((step) => step.done).length, total: plan.steps.length, next: plan.steps.find((step) => !step.done)?.text ?? "" });
+
+// ── what needs attention ────────────────────────────────────────────────────
+
+export const findings = (quality) => (quality ? [...quality.boundaries.violations, ...quality.style.violations] : []);
+// Plans have their own rows, so the sweep's plan findings are not said twice.
+export const docFindings = (quality) => (quality ? quality.docs.flatMap((group) => group.findings).filter((item) => !item.code.startsWith("PLAN_")) : []);
+
+/** The findings as a task an agent can start on. */
+export function brief(items, intro = "Fix these findings from the Poise checks. Change the code, not the rules.") {
+  return `${intro}\n\n${items.map((item) => `- ${[item.path, item.line].filter(Boolean).join(":")}: ${item.text.split("\n")[0]}${item.fix ? `\n  Fix: ${item.fix}` : ""}`).join("\n")}\n`;
+}
+
+// ── docs/quality.md ─────────────────────────────────────────────────────────
+
+const EMPTY = /^[\s—–-]*$/;
+/** The register as entries: a table row or a list item under each heading. */
+export function register(body) {
+  const sections = [];
+  for (const block of parse(body)) {
+    if (block.kind === "heading" && block.level === 2) sections.push({ title: block.text, id: anchor(block.text), entries: [] });
+    const entries = sections.at(-1)?.entries;
+    if (!entries) continue;
+    if (block.kind === "table") {
+      const level = block.header.findIndex((name) => /priority|severity/i.test(name));
+      for (const row of block.rows) {
+        if (row.every((cell) => EMPTY.test(cell))) continue;
+        const rest = row.filter((_, n) => n !== level);
+        entries.push({ area: rest[0], text: rest.slice(1).join(". "), priority: level < 0 ? "" : row[level] });
+      }
+    }
+    if (block.kind === "list") for (const item of block.items) {
+      const text = item.blocks.find((part) => part.kind === "text")?.text;
+      if (text) entries.push({ area: "", text, priority: "" });
+    }
+  }
+  return sections.filter((section) => section.entries.length);
+}
+
+// ── search ──────────────────────────────────────────────────────────────────
+
+/** Documents, their headings and their text, best match first. */
+export function search(repo, query, limit = 24) {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return [];
+  const all = (text) => words.every((word) => text.toLowerCase().includes(word));
+  const found = [];
+  for (const doc of concepts(repo)) {
+    const title = nameOf(doc).toLowerCase();
+    const score = all(`${doc.title} ${nameOf(doc)}`) ? (title.startsWith(words[0]) ? 100 : 80) : all(`${doc.title} ${doc.description} ${doc.tags.join(" ")} ${doc.path}`) ? 60 : 0;
+    if (score) { found.push({ score, doc, title: nameOf(doc), text: doc.description || doc.path, at: "" }); continue; }
+    let section = null, hits = 0;
+    for (const block of blocksOf(doc)) {
+      if (block.kind === "heading") {
+        section = block;
+        if (block.level > 1 && all(plain(block.text)) && hits++ < 2) found.push({ score: 50, doc, title: plain(block.text), text: nameOf(doc), at: block.id });
+        continue;
+      }
+      if (block.kind === "code" && block.language === "poise-figure") continue;
+      const text = words_of(block);
+      if (hits < 1 && all(text)) {
+        hits++;
+        const at = Math.max(0, text.toLowerCase().indexOf(words[0]) - 30);
+        found.push({ score: 30, doc, title: nameOf(doc), text: `${at ? "…" : ""}${text.slice(at, at + 110)}${text.length > at + 110 ? "…" : ""}`, at: section?.level > 1 ? section.id : "" });
+      }
+    }
+  }
+  return found.sort((a, b) => b.score - a.score || a.title.localeCompare(b.title)).slice(0, limit);
+}
+function words_of(block) {
+  if (block.kind === "table") return [block.header, ...block.rows].flat().map(plain).join(" ");
+  if (block.kind === "list") return block.items.flatMap((item) => item.blocks.map(words_of)).join(" ");
+  if (block.kind === "quote") return block.blocks.map(words_of).join(" ");
+  return block.kind === "text" ? plain(block.text) : block.text ?? "";
+}
+
+// ── settings ────────────────────────────────────────────────────────────────
+
+export const at = (config, path) => path.split(".").reduce((value, key) => value?.[key], config);
+
+/** `ruff format "{file}"` ⇄ ["ruff", "format", "{file}"]. Quotes group, nothing else is special. */
+export function split(line) {
+  return [...line.matchAll(/(?:"((?:[^"\\]|\\.)*)"|'([^']*)'|[^\s"']+)+/g)].map((match) =>
+    match[0].replace(/"((?:[^"\\]|\\.)*)"|'([^']*)'/g, (_, double, single) => (double !== undefined ? double.replace(/\\(["\\])/g, "$1") : single)));
+}
+export const join = (words) => words.map((word) => (word && !/[\s"']/.test(word) ? word : `"${word.replace(/(["\\])/g, "\\$1")}"`)).join(" ");
