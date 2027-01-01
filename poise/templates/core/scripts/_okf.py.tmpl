@@ -6,7 +6,7 @@ docs/ is an OKF bundle: every non-reserved .md file starts with a YAML
 frontmatter block carrying at least `type`. Spec:
 https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/main/okf/SPEC.md
 
-Imported by check_okf.py, archive_plans.py, capture_plan.py, migrate_okf.py,
+Imported by check_okf.py, archive_plans.py, capture_plan.py, poise's migrate_okf.py,
 gc_static.py and _plans.py so every caller reads and writes frontmatter the
 same way.
 
@@ -50,7 +50,8 @@ DATE_ONLY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 # ── paths ────────────────────────────────────────────────────────────────
 
 def project_dir() -> Path:
-    return Path(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
+    # The repo this script lives in, so a hook run from a subdirectory still finds it.
+    return Path(os.environ.get("CLAUDE_PROJECT_DIR") or Path(__file__).resolve().parent.parent)
 
 
 def docs_dir() -> Path:

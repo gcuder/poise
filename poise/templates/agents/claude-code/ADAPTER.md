@@ -7,9 +7,9 @@
 | `.claude/settings.json` | Registers the SessionStart, UserPromptSubmit, PreToolUse, PostToolUse and Stop hooks |
 | `.claude/hooks/session_start.sh` | Adds the harness brief (rules + active plan) to context via `scripts/session_brief.py` |
 | `.claude/hooks/user_prompt_submit.sh` | Plan directive + active-plan reminder via `scripts/nudge_plan.py` |
-| `.claude/hooks/pre_write_plan_gate.sh` | Plan gate via `scripts/require_plan.py`: blocks the third source file edited without a plan |
-| `.claude/hooks/pre_bash.sh` | Blocks destructive commands and commands that would print a credential |
-| `.claude/hooks/post_write.sh` | Runs format → lint → architecture → style after every file write and reports findings to the model |
+| `.claude/hooks/pre_write_plan_gate.sh` | Plan gate via `scripts/require_plan.py`: blocks the third source file edited in one task without a live plan |
+| `.claude/hooks/pre_bash.sh` | Command guard via `scripts/guard_command.py`: blocks destructive commands and commands that would print a credential |
+| `.claude/hooks/post_write.sh` | Post-edit checks via `scripts/post_edit.py`: format → lint → boundaries → style, findings reported to the model |
 | `.claude/hooks/exit_plan_mode.sh` | Shim: `scripts/capture_plan.py` saves the approved plan as an OKF exec plan |
 | `.claude/hooks/stop_check_plans.sh` | Shim: `scripts/archive_plans.py --check` asks the agent once to commit a finished plan; the lefthook pre-commit does the move |
 | `.claude/hooks/stop_nudge.sh` | Docs reminder via `scripts/nudge_docs.py`, once per session |
@@ -21,7 +21,17 @@
 - `claude` CLI installed and authenticated (`claude --version`)
 - Python 3.10+ and Bash on PATH (every hook is a thin shell shim over `scripts/*.py`)
 - `lefthook` installed for pre-commit hooks (`brew install lefthook && lefthook install`)
-- Language-appropriate formatter and linter on PATH (ruff, eslint, golangci-lint, etc.)
+- The formatter and linter named in `poise.json` → `checks` on PATH
+
+## Configuration
+
+None in this adapter. Every setting (post-edit commands, guard patterns, layer
+rules, plan-gate thresholds) is read from `poise.json` at the repo root by the
+shared `scripts/*.py`. These files are managed: `poise.py upgrade` rewrites
+them, so change behaviour in `poise.json`, not here.
+
+An existing `.claude/settings.json` is merged into: your permissions, settings
+and other hooks are kept, and only poise's own hook entries are replaced.
 
 ## Entry file
 
@@ -65,7 +75,7 @@ for you. `commands/plan.md` is the fallback for headless runs.
 ## Escape hatches
 
 `POISE_BRIEF=0`, `POISE_NUDGE_PLAN=0`, `POISE_NUDGE_DOCS=0`, `POISE_GATE=0`,
-`POISE_CHECKS=0` (post-write checks).
+`POISE_CHECKS=0` (post-edit checks), `POISE_GUARD=0` (command guard).
 
 ## Known limitations
 
@@ -73,5 +83,8 @@ for you. `commands/plan.md` is the fallback for headless runs.
 - The edit gate and the post-write checks cover the `Write` and `Edit` tools.
   A file changed through `Bash` (`sed -i`, a code generator) bypasses them;
   the lefthook pre-commit and CI are the backstop.
-- `pre_bash.sh` matches command text with patterns. It catches slips, not a
-  determined command: it is not a sandbox.
+- The command guard matches command text with patterns. It catches slips, not
+  a determined command: it is not a sandbox.
+
+Verified in a live Claude Code 2.1 session: brief at session start, guard
+block, and post-edit findings all reached the model.

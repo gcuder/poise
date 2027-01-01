@@ -7,40 +7,21 @@
  *
  *   experimental.chat.system.transform  rules + active plan, every request
  *   chat.message                        plan nudge for the prompt just sent
- *   tool.execute.before                 plan gate (write/edit/patch), bash guard
- *   tool.execute.after                  format → lint → architecture → style,
+ *   tool.execute.before                 plan gate (write/edit/patch), command guard
+ *   tool.execute.after                  format → lint → boundaries → style,
  *                                       appended to the tool result
+ *   shell.env                           marks the agent's shell for the commit gate
  *   event (session.idle)                finished-plan and docs reminders
  *
- * The logic lives in scripts/*.py, shared with every other agent adapter.
+ * The logic lives in scripts/*.py, shared with every other agent adapter, and
+ * every rule lives in poise.json: this file holds no project settings.
  * Requires Python 3.10+ on PATH. Docs: https://opencode.ai/docs/plugins/
  */
 import { spawn } from "node:child_process";
 import { realpathSync } from "node:fs";
-import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Plugin } from "@opencode-ai/plugin";
-
-// Ordered format/lint commands for the discovered language. Use argv, never a
-// shell string. {file} is replaced with an absolute path as ONE argument.
-// Each entry: { extensions: [".py"], command: "ruff", args: ["format", "{file}"] }
-type Check = { extensions: string[]; command: string; args: string[] };
-const CHECKS: Check[] = {{OPENCODE_CHECKS_JSON}};
-// Python core checker, a language-specific checker, or null (report the gap).
-const ARCHITECTURE: Check | null = {{OPENCODE_ARCH_CHECK_JSON}};
-
-// `rm -rf` is blocked only when the target is /, ~, $HOME, ., .. or a bare *.
-const DANGEROUS = [
-  /\brm\s+(?:-[a-z]+\s+)*-[a-z]*(?:r[a-z]*f|f[a-z]*r)[a-z]*\s+(?:--\s+)?["']?(?:\/|~|\$HOME|\.{1,2}|\*)\/?\*?["']?(?=\s|;|&|\||$)/i,
-  /\bDROP\s+(?:TABLE|DATABASE)\b/i,
-  {{DANGEROUS_PATTERNS_TS}}
-];
-const SECRETS = [
-  /\b(?:cat|less|more|head|tail|bat)\s+(?:[^|;&]*[\s/])?\.env(?:\.(?:local|production|prod|staging|development|dev))?(?=\s|;|&|\||$)/,
-  /\bprintenv\s+[A-Z0-9_]*(?:KEY|SECRET|TOKEN|PASSWORD)/,
-  /\becho\s+[^|;&]*\$\{?[A-Z0-9_]*(?:KEY|SECRET|TOKEN|PASSWORD)/,
-  {{SECRET_PATTERNS_TS}}
-];
 
 const ROOT = realpathSync(resolve(dirname(fileURLToPath(import.meta.url)), "../.."));
 const LIMIT = 12_000;
@@ -76,7 +57,7 @@ function run(command: string, args: string[], payload?: unknown): Promise<Result
     child.stdin.on("error", () => { /* EPIPE: the process exited before reading. */ });
     child.on("close", (code) => {
       clearTimeout(timer);
-      done({ code: failure ? 1 : code ?? 1, output: bounded([output.trim(), failure].filter(Boolean).join("\n")) });
+      done({ code: failure ? 124 : code ?? 1, output: bounded([output.trim(), failure].filter(Boolean).join("\n")) });
     });
     child.stdin.end(payload === undefined ? "" : JSON.stringify(payload));
   });
@@ -89,6 +70,11 @@ function feedback(result: Result, label: string): string {
   return `${result.output}\nREMEDIATION: ${label} failed (exit ${result.code}). Fix the reported issue; ` +
     "install missing tools using docs/workflows.md, then rerun the check.";
 }
+// The gate's own message already says what to do; the generic remediation is
+// for a gate that could not run at all.
+function gateMessage(result: Result): string {
+  return result.code === 2 && result.output.startsWith("POISE PLAN GATE") ? result.output : feedback(result, "Plan gate");
+}
 function serial() {
   let tail: Promise<unknown> = Promise.resolve();
   return <T>(work: () => Promise<T>): Promise<T> => {
@@ -97,23 +83,6 @@ function serial() {
     return next;
   };
 }
-// Absolute path inside the harness root, or undefined (outside paths are left alone).
-function insideRoot(path: unknown): string | undefined {
-  if (typeof path !== "string" || !path) return undefined;
-  const absolute = resolve(ROOT, path);
-  const rel = relative(ROOT, absolute);
-  if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return undefined;
-  return absolute;
-}
-// Files a write tool touches: `filePath` for write/edit, headers for patches.
-function touchedFiles(args: any): string[] {
-  const paths: unknown[] = [args?.filePath, args?.path];
-  if (typeof args?.patchText === "string") {
-    for (const match of args.patchText.matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.+)$/gm)) paths.push(match[1].trim());
-  }
-  return [...new Set(paths.map(insideRoot).filter((path): path is string => Boolean(path)))];
-}
-
 export const PoiseHarness: Plugin = async () => {
   const gate = serial();
   const checks = serial();
@@ -141,66 +110,46 @@ export const PoiseHarness: Plugin = async () => {
 
     "chat.message": async (input, output) => {
       nudges.delete(input.sessionID);
-      if (process.env.POISE_NUDGE_PLAN === "0") return;
       const prompt = output.parts.map((part) => (part.type === "text" ? part.text : "")).join("\n");
-      const result = await script("nudge_plan.py", { prompt });
+      // Always called: the script also tells the plan gate that a new task
+      // began. It prints nothing when POISE_NUDGE_PLAN=0.
+      const result = await script("nudge_plan.py", { prompt, session_id: `opencode-${input.sessionID}` });
       if (result.output) nudges.set(input.sessionID, feedback(result, "Plan reminder"));
     },
 
     "tool.execute.before": async (input, output) => {
       if (input.tool === "bash") {
-        const command = typeof output.args?.command === "string" ? output.args.command : "";
-        if (DANGEROUS.some((pattern) => pattern.test(command))) {
-          throw new Error("BLOCKED: dangerous command pattern. REMEDIATION: use the safe workflow in " +
-            "docs/workflows.md; if intentional, ask the user to run it in their own terminal.");
-        }
-        if (SECRETS.some((pattern) => pattern.test(command))) {
-          // Do not echo the command: it may already contain a literal secret.
-          throw new Error("BLOCKED: this command would print a credential. " +
-            "REMEDIATION: read the value through the app's settings layer; see docs/conventions.md#secrets.");
-        }
+        // Exit 2 with a BLOCKED line means blocked. Any other failure leaves the command alone: a
+        // broken guard must not stop every shell command.
+        const result = await script("guard_command.py", { tool_input: { command: output.args?.command } });
+        if (result.code === 2 && result.output.startsWith("BLOCKED:")) throw new Error(result.output);
         return;
       }
       if (!WRITE_TOOLS.includes(input.tool) || process.env.POISE_GATE === "0") return;
-      // require_plan.py keeps a read/modify/write state file: one call at a time.
-      for (const path of touchedFiles(output.args)) {
-        const result = await gate(() => script("require_plan.py", {
-          session_id: `opencode-${input.sessionID}`, tool_input: { file_path: path },
-        }, ["--pretooluse"]));
-        if (result.code) throw new Error(feedback(result, "Plan gate"));
-      }
+      // The gate reads the files from the tool input itself (`filePath`, or the
+      // headers of a patch). It keeps a read/modify/write state file: one call
+      // at a time.
+      const result = await gate(() => script("require_plan.py", {
+        session_id: `opencode-${input.sessionID}`, cwd: ROOT, tool_input: output.args,
+      }, ["--pretooluse"]));
+      if (result.code) throw new Error(gateMessage(result));
     },
 
     // The edit has happened. Findings are appended to the tool result, which is
     // what the model reads next.
     "tool.execute.after": async (input, output) => {
       if (!WRITE_TOOLS.includes(input.tool) || process.env.POISE_CHECKS === "0") return;
-      const messages: string[] = [];
-      for (const path of touchedFiles(input.args)) {
-        const rel = relative(ROOT, path).split(sep).join("/");
-        if (rel.startsWith("docs/")) continue;
-        messages.push(await checks(async () => {
-          const found: string[] = [];
-          for (const check of CHECKS) {
-            if (!check.extensions.some((ext) => path.endsWith(ext))) continue;
-            found.push(feedback(await run(check.command, check.args.map((arg) => arg.split("{file}").join(path))), check.command));
-          }
-          if (ARCHITECTURE?.extensions.some((ext) => path.endsWith(ext))) {
-            const args = ARCHITECTURE.args.map((arg) => arg.split("{file}").join(path));
-            const result = await run(ARCHITECTURE.command, args);
-            if (result.code) found.push(feedback(result, "Architecture check"));
-          } else if (/\.(py|ts|tsx|js|jsx|go|rs|java|kt|rb)$/.test(path)) {
-            found.push("POISE: architecture boundaries are NOT checked for this file type. " +
-              "REMEDIATION: configure a language-specific architecture checker in .opencode/plugins/harness.ts; " +
-              "see docs/architecture.md#layer-model.");
-          }
-          const style = await script("check_style.py", undefined, [path]);
-          if (style.code) found.push(feedback(style, "Style check"));
-          return found.filter(Boolean).join("\n\n");
-        }));
-      }
-      const text = messages.filter(Boolean).join("\n\n");
-      if (text) output.output = `${output.output ?? ""}\n\n${bounded(`POISE POST-WRITE CHECKS:\n${text}`)}`;
+      const result = await checks(() => script("post_edit.py", { cwd: ROOT, tool_input: input.args }, ["--hook"]));
+      if (!result.code) return;
+      // Exit 2 carries findings; anything else means the runner itself failed.
+      const text = result.code === 2 ? result.output : feedback(result, "Post-edit checks");
+      output.output = `${output.output ?? ""}\n\n${bounded(text)}`;
+    },
+
+    // Commands the agent runs carry this marker, so the commit-time plan gate
+    // can tell an agent's commit from a person's.
+    "shell.env": async (_input, output) => {
+      output.env.POISE_AGENT = "opencode";
     },
 
     // End of run: name finished plans and missing docs. A plugin cannot add a

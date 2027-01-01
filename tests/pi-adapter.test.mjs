@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, unlink, symlink, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { fixture } from './fixtures.mjs';
+import { fixture, configure } from './fixtures.mjs';
 
 const text = (result) => result?.content?.filter((part) => part.type === 'text').map((part) => part.text).join('\n') ?? '';
 const toolResult = (path, extra = {}) => ({
@@ -33,6 +33,7 @@ test('parallel edits cannot bypass the third-source-file gate; docs and plans st
   const results = await Promise.all(['one.py', 'two.ts', 'three.go', 'four.rs'].map((path) => f.call('write', path)));
   assert.equal(results.filter((r) => r?.block).length, 2);
   assert.match(results[2].reason, /Create docs\/exec-plans\/active/);
+  assert.doesNotMatch(results[2].reason, /Plan gate failed/);
   assert.equal(await f.call('edit', 'docs/exec-plans/active/plan.md'), undefined);
   assert.equal(await f.call('write', 'config.json'), undefined);
   await f.put('docs/exec-plans/active/plan.md', '# Plan\n- [ ] implement\n');
@@ -71,12 +72,20 @@ test('command guards block without echoing credentials; safe bash is unaffected'
   for (const command of ['rm -rf /', 'rm -fr /*', 'rm -rf *', 'DROP DATABASE prod', 'cat .env']) {
     assert.equal((await handler({ toolName: 'bash', input: { command } }, f.ctx)).block, true);
   }
-  const secret = await handler({ toolName: 'bash', input: { command: 'echo password=VERY_SECRET_LITERAL' } }, f.ctx);
+  const secret = await handler({ toolName: 'bash', input: { command: 'echo $API_TOKEN VERY_SECRET_LITERAL' } }, f.ctx);
+  assert.equal(secret.block, true);
+  assert.match(secret.reason, /^BLOCKED: this command would print a credential\.\nREMEDIATION: /);
   assert.doesNotMatch(secret.reason, /VERY_SECRET_LITERAL/);
-  for (const command of ['git status', 'rm -rf build/', 'rm -rf /tmp/scratch/out', 'rm -rf ./dist']) {
+  for (const command of ['git status', 'rm -rf build/', 'rm -rf /tmp/scratch/out', 'rm -rf ./dist', 'echo "password reset done"']) {
     assert.equal(await handler({ toolName: 'bash', input: { command } }, f.ctx), undefined, command);
   }
   assert.equal((await handler({ toolName: 'powershell', input: { command: 'DROP TABLE prod' } }, f.ctx)).block, true);
+  // Project patterns come from poise.json; a broken guard never blocks every command.
+  await configure(f.root, (c) => { c.guard = { dangerous: [{ pattern: 'kubectl\\s+delete\\s+namespace', reason: 'deletes a namespace.', remediation: 'ask a person.' }], secrets: [] }; });
+  const project = await handler({ toolName: 'bash', input: { command: 'kubectl delete namespace prod' } }, f.ctx);
+  assert.equal(project.reason, 'BLOCKED: deletes a namespace.\nREMEDIATION: ask a person.');
+  await unlink(join(f.root, 'scripts/guard_command.py'));
+  assert.equal(await handler({ toolName: 'bash', input: { command: 'rm -rf /' } }, f.ctx), undefined);
 });
 
 test('post-write checks are ordered, argv-safe, and preserve original tool content and success', async (t) => {
@@ -84,7 +93,7 @@ test('post-write checks are ordered, argv-safe, and preserve original tool conte
     { extensions: ['.py'], command: 'python3', args: ['formatter.py', '{file}'] },
     { extensions: ['.py'], command: 'python3', args: ['linter.py', '{file}'] },
   ];
-  const f = await fixture(t, { PI_CHECKS_JSON: JSON.stringify(checks) });
+  const f = await fixture(t, { checks });
   await f.put('formatter.py', 'import pathlib, sys\np = pathlib.Path(sys.argv[1])\np.write_text(p.read_text() + "# formatted\\n")\n');
   await f.put('linter.py', 'import pathlib, sys\nassert pathlib.Path(sys.argv[1]).read_text().endswith("# formatted\\n")\nprint("REMEDIATION: fake lint issue")\nsys.exit(1)\n');
   const name = "source file 'quotes.py";
@@ -102,22 +111,25 @@ test('post-write checks are ordered, argv-safe, and preserve original tool conte
 });
 
 test('formatter failure does not suppress subsequent lint or structural checks', async (t) => {
-  const f = await fixture(t, { PI_CHECKS_JSON: JSON.stringify([
+  const f = await fixture(t, { checks: [
     { extensions: ['.ts'], command: 'poise-missing-formatter-fixture', args: ['{file}'] },
-    { extensions: ['.ts'], command: 'python3', args: ['-c', 'print("NEXT CHECK RAN")'] },
-  ]) });
-  await f.put('source.ts', 'const x = 1;\n');
-  const result = await f.handlers.get('tool_result')(toolResult('source.ts'), f.ctx);
+    { extensions: ['.ts'], command: 'python3', args: ['-c', 'print("NEXT CHECK RAN"); raise SystemExit(3)'] },
+  ] });
+  await f.put('service/source.ts', 'import { x } from "forbidden_sdk";\nprint("x")\n');
+  const result = await f.handlers.get('tool_result')(toolResult('service/source.ts'), f.ctx);
   assert.match(text(result), /cannot run poise-missing-formatter-fixture/);
   assert.match(text(result), /NEXT CHECK RAN/);
-  assert.match(text(result), /Style check passed/i);
-  assert.match(text(result), /architecture boundaries are NOT checked/);
+  assert.match(text(result), /BOUNDARY VIOLATION service\/source\.ts:1\n  Forbidden import: 'forbidden_sdk'/);
+  assert.match(text(result), /STYLE VIOLATION service\/source\.ts:2/);
+  // A clean file adds nothing to the tool result.
+  await f.put('service/clean.py', 'x = 1\n');
+  assert.equal(await f.handlers.get('tool_result')(toolResult('service/clean.py'), f.ctx), undefined);
 });
 
 test('cancelled gate blocks, cancelled checks report failure, verbose output is bounded', async (t) => {
-  const f = await fixture(t, { PI_CHECKS_JSON: JSON.stringify([
-    { extensions: ['.py'], command: 'python3', args: ['-c', 'print("x" * 100000)'] },
-  ]) });
+  const f = await fixture(t, { checks: [
+    { extensions: ['.py'], command: 'python3', args: ['-c', 'print("x" * 100000); raise SystemExit(1)'] },
+  ] });
   const controller = new AbortController();
   controller.abort();
   assert.equal((await f.call('write', 'source.py', { ...f.ctx, signal: controller.signal })).block, true);

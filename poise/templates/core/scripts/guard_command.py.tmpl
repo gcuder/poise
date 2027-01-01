@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""
+Command guard for {{REPO_NAME}}.
+
+One guard for every agent: each adapter sends the shell command an agent is
+about to run, and this script says whether to stop it.
+
+  input   JSON on stdin with `tool_input.command` (or `command`)
+  exit 0  allowed
+  exit 2  blocked; stderr carries BLOCKED + REMEDIATION for the agent
+
+This is a seat belt against slips, not a sandbox: the patterns are heuristics
+and a determined command gets around them. They are kept narrow, because a
+guard that blocks ordinary work gets switched off. Add project patterns under
+`guard` in poise.json. The command is never echoed back: it may hold a secret.
+
+Disable with POISE_GUARD=0.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _config  # noqa: E402
+
+# `rm -rf` is blocked only when the target is /, ~, $HOME, ., .. or a bare *.
+# `rm -rf build/` and `rm -rf /tmp/scratch` are ordinary work and pass.
+DANGEROUS = [
+    r"\brm\s+(?:-[a-z]+\s+)*-[a-z]*(?:r[a-z]*f|f[a-z]*r)[a-z]*\s+(?:--\s+)?[\"']?"
+    r"(?:/|~|\$HOME|\.{1,2}|\*)/?\*?[\"']?(?=\s|;|&|\||$)",
+    r"\bDROP\s+(?:TABLE|DATABASE)\b",
+]
+# Case-sensitive: `echo $OPENAI_API_KEY` is blocked, `echo "$token"` in a loop is not.
+SECRETS = [
+    r"\b(?:cat|less|more|head|tail|bat)\s+(?:[^|;&]*[\s/])?\.env"
+    r"(?:\.(?:local|production|prod|staging|development|dev))?(?=\s|;|&|\||$)",
+    r"\bprintenv\s+[A-Z0-9_]*(?:KEY|SECRET|TOKEN|PASSWORD)",
+    r"\becho\s+[^|;&]*\$\{?[A-Z0-9_]*(?:KEY|SECRET|TOKEN|PASSWORD)",
+]
+DANGEROUS_FIX = ("use the safe workflow in docs/workflows.md; if this is intentional, "
+                 "ask the user to run it in their own terminal.")
+SECRETS_FIX = "read the value through the app's settings layer instead; see docs/conventions.md#secrets."
+
+
+def _rules(builtin: list[str], extra: list, reason: str, fix: str) -> list[tuple[str, str, str]]:
+    rules = [(pattern, reason, fix) for pattern in builtin]
+    for item in extra:
+        if isinstance(item, str):
+            rules.append((item, reason, fix))
+        elif isinstance(item, dict) and item.get("pattern"):
+            rules.append((item["pattern"], item.get("reason") or reason, item.get("remediation") or fix))
+    return rules
+
+
+def verdict(command: str) -> tuple[str, str] | None:
+    """(reason, remediation) when the command is blocked, else None."""
+    guard = _config.load()["guard"]
+    groups = [
+        (_rules(DANGEROUS, guard.get("dangerous") or [], "dangerous command pattern.", DANGEROUS_FIX), re.IGNORECASE),
+        (_rules(SECRETS, guard.get("secrets") or [], "this command would print a credential.", SECRETS_FIX), 0),
+    ]
+    for rules, flags in groups:
+        for pattern, reason, fix in rules:
+            try:
+                if re.search(pattern, command, flags):
+                    return reason, fix
+            except re.error:
+                continue  # a broken project pattern must not block every command
+    return None
+
+
+def read_command() -> str:
+    try:
+        raw = "" if sys.stdin.isatty() else sys.stdin.read()
+    except (OSError, ValueError):
+        return ""
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        return raw
+    if not isinstance(payload, dict):
+        return ""
+    command = (payload.get("tool_input") or {}).get("command") or payload.get("command") or ""
+    # Codex sends a file patch in the same field; a patch is not a shell command.
+    if not isinstance(command, str) or command.lstrip().startswith("*** Begin Patch"):
+        return ""
+    return command
+
+
+def main() -> int:
+    if os.environ.get("POISE_GUARD") == "0":
+        return 0
+    found = verdict(read_command())
+    if found is None:
+        return 0
+    print(f"BLOCKED: {found[0]}\nREMEDIATION: {found[1]}", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -7,26 +7,8 @@ import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { withFileMutationQueue } from "@earendil-works/pi-coding-agent";
 
-// Fill with ordered format/lint commands for the discovered language. Use argv,
-// not shell strings. {file} is replaced with an absolute path as ONE argument.
-// Each entry: { extensions: [".py"], command: "ruff", args: ["format", "{file}"] }
-type Check = { extensions: string[]; command: string; args: string[] };
-const CHECKS: Check[] = {{PI_CHECKS_JSON}};
-// Python core checker, a language-specific checker, or null (report the gap).
-const ARCHITECTURE: Check | null = {{PI_ARCH_CHECK_JSON}};
-// `rm -rf` is blocked only when the target is /, ~, $HOME, ., .. or a bare *.
-// `rm -rf build/` and `rm -rf /tmp/scratch` are ordinary work and pass.
-const DANGEROUS = [
-  /\brm\s+(?:-[a-z]+\s+)*-[a-z]*(?:r[a-z]*f|f[a-z]*r)[a-z]*\s+(?:--\s+)?["']?(?:\/|~|\$HOME|\.{1,2}|\*)\/?\*?["']?(?=\s|;|&|\||$)/i,
-  /\bDROP\s+(?:TABLE|DATABASE)\b/i,
-  {{DANGEROUS_PATTERNS_TS}}
-];
-const SECRETS = [
-  /\becho\b[^\n]*password/i,
-  /\bcat\b[^\n]*\.env\b/i,
-  /\bprintenv\b[^\n]*(?:KEY|SECRET|TOKEN)/i,
-  {{SECRET_PATTERNS_TS}}
-];
+// The logic lives in scripts/*.py, shared with every other agent adapter, and
+// every rule lives in poise.json: this file holds no project settings.
 const ROOT = realpathSync(resolve(dirname(fileURLToPath(import.meta.url)), "../.."));
 const LIMIT = 12_000;
 const TIMEOUT_MS = 120_000;
@@ -75,7 +57,7 @@ function run(command: string, args: string[], payload?: unknown, signal?: AbortS
     child.on("close", (code) => {
       clearTimeout(timer);
       signal?.removeEventListener("abort", cancel);
-      done({ code: failure ? 1 : code ?? 1, output: bounded([output.trim(), failure].filter(Boolean).join("\n")) });
+      done({ code: failure ? 124 : code ?? 1, output: bounded([output.trim(), failure].filter(Boolean).join("\n")) });
     });
     child.stdin.end(payload === undefined ? "" : JSON.stringify(payload));
   });
@@ -87,6 +69,11 @@ function feedback(result: Result, label: string): string {
   if (!result.code) return result.output;
   return `${result.output}\nREMEDIATION: ${label} failed (exit ${result.code}). Fix the reported issue; ` +
     "install missing tools using docs/workflows.md, then rerun the check.";
+}
+// The gate's own message already says what to do; the generic remediation is
+// for a gate that could not run at all.
+function gateMessage(result: Result): string {
+  return result.code === 2 && result.output.startsWith("POISE PLAN GATE") ? result.output : feedback(result, "Plan gate");
 }
 function serial() {
   let tail: Promise<unknown> = Promise.resolve();
@@ -118,7 +105,15 @@ function sourcePath(input: Record<string, unknown>, cwd: string): string | undef
   return canonical;
 }
 
+// One plan-gate state per repo and Pi session.
+function gateSession(ctx: { sessionManager: { getSessionId(): string } }): string {
+  return "pi-" + createHash("sha256").update(ROOT + "\0" + ctx.sessionManager.getSessionId()).digest("hex");
+}
+
 export default function (pi: ExtensionAPI) {
+  // Commands Pi runs inherit this marker, so the commit-time plan gate can
+  // tell an agent's commit from a person's.
+  process.env.POISE_AGENT ??= "pi";
   const gate = serial();
   const checks = serial();
 
@@ -136,38 +131,32 @@ export default function (pi: ExtensionAPI) {
     if (process.env.POISE_BRIEF !== "0") {
       parts.push(feedback(await script("session_brief.py", undefined, [], ctx.signal), "Session brief"));
     }
-    if (process.env.POISE_NUDGE_PLAN !== "0") {
-      parts.push(feedback(await script("nudge_plan.py", { prompt: event.prompt }, [], ctx.signal), "Plan reminder"));
-    }
+    // Always called: the script also tells the plan gate that a new task began.
+    // It prints nothing when POISE_NUDGE_PLAN=0.
+    parts.push(feedback(await script("nudge_plan.py", { prompt: event.prompt, session_id: gateSession(ctx) }, [], ctx.signal), "Plan reminder"));
     const content = parts.filter(Boolean).join("\n\n");
     if (content) return { message: { customType: "poise-context", content: bounded(content), display: false } };
   });
 
   pi.on("tool_call", async (event, ctx) => {
     if (event.toolName === "bash" || event.toolName === "powershell") {
-      const command = typeof event.input.command === "string" ? event.input.command : "";
-      if (DANGEROUS.some((pattern) => pattern.test(command))) {
-        return { block: true, reason: "BLOCKED: dangerous command pattern. " +
-          "REMEDIATION: use the safe workflow in docs/workflows.md; if intentional, run it manually outside Pi." };
-      }
-      if (SECRETS.some((pattern) => pattern.test(command))) {
-        // Do not echo the command: it may already contain a literal secret.
-        return { block: true, reason: "BLOCKED: potential secret exposure. " +
-          "REMEDIATION: avoid printing credentials; see docs/conventions.md#secrets." };
-      }
+      // Exit 2 with a BLOCKED line means blocked. Any other failure leaves the command alone: a
+      // broken guard must not stop every shell command. The reason never
+      // echoes the command, which may hold a literal secret.
+      const result = await script("guard_command.py", { tool_input: { command: event.input.command } }, [], ctx.signal);
+      if (result.code === 2 && result.output.startsWith("BLOCKED:")) return { block: true, reason: result.output };
       return;
     }
     if (!["write", "edit"].includes(event.toolName) || process.env.POISE_GATE === "0") return;
     const path = sourcePath(event.input, ctx.cwd);
     if (!path) return;
-    const session = createHash("sha256").update(ROOT + "\0" + ctx.sessionManager.getSessionId()).digest("hex");
     // require_plan.py uses a read/modify/write state file. Serialize calls so
     // parallel edits cannot each observe an outdated source-file count.
     return gate(async () => {
       const result = await script("require_plan.py", {
-        session_id: `pi-${session}`, tool_input: { file_path: path },
+        session_id: gateSession(ctx), tool_input: { file_path: path },
       }, ["--pretooluse"], ctx.signal);
-      if (result.code) return { block: true, reason: feedback(result, "Plan gate") };
+      if (result.code) return { block: true, reason: gateMessage(result) };
     });
   });
 
@@ -177,26 +166,14 @@ export default function (pi: ExtensionAPI) {
     if (!path) return;
     const rel = relative(ROOT, path).replaceAll(sep, "/");
     if (rel.startsWith("docs/")) return;
-    const messages = await checks(() => withFileMutationQueue(path, async () => {
-      const output: string[] = [];
-      for (const check of CHECKS) {
-        if (!check.extensions.some((ext) => path.endsWith(ext))) continue;
-        const args = check.args.map((arg) => arg.replaceAll("{file}", path));
-        output.push(feedback(await run(check.command, args, undefined, ctx.signal), check.command));
-      }
-      if (ARCHITECTURE?.extensions.some((ext) => path.endsWith(ext))) {
-        const args = ARCHITECTURE.args.map((arg) => arg.replaceAll("{file}", path));
-        output.push(feedback(await run(ARCHITECTURE.command, args, undefined, ctx.signal), "Architecture check"));
-      } else if (/\.(py|ts|tsx|js|jsx|go|rs|java|kt|rb)$/.test(path)) {
-        output.push("POISE: architecture boundaries are NOT checked for this file type. " +
-          "REMEDIATION: configure a language-specific architecture checker in .pi/extensions/harness.ts; " +
-          "see docs/architecture.md#layer-model.");
-      }
-      output.push(feedback(await script("check_style.py", undefined, [path], ctx.signal), "Style check"));
-      return output.filter(Boolean).join("\n\n");
-    }));
-    if (messages) return {
-      content: [...event.content, { type: "text", text: bounded(`POISE POST-WRITE CHECKS:\n${messages}`) }],
+    // One runner for every agent: the format / lint `checks` from poise.json,
+    // then the boundary and style linters. It prints only what needs fixing.
+    const result = await checks(() => withFileMutationQueue(path, () => script("post_edit.py", undefined, [path], ctx.signal)));
+    if (!result.code) return;
+    // Exit 1 carries findings; anything else means the runner itself failed.
+    const messages = result.code === 1 ? result.output : feedback(result, "Post-edit checks");
+    return {
+      content: [...event.content, { type: "text", text: bounded(messages) }],
       // Keep the tool's success status: edits happened, even if lint failed.
       structuredContent: event.structuredContent,
     };

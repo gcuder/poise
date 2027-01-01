@@ -20,13 +20,11 @@ Disable for a session by setting POISE_NUDGE_DOCS=0 in the env.
 import os
 import subprocess
 import sys
-from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import _plans  # noqa: E402
+import _source  # noqa: E402
 
 SOURCE_FLOOR = 4   # how many source files trigger the nudge
-SOURCE_EXTENSIONS = _plans.SOURCE_EXTENSIONS
 DOC_PREFIXES = (
     "docs/",
     "AGENTS.md",
@@ -65,7 +63,7 @@ def main() -> int:
     if not files:
         return 0
 
-    source = [f for f in files if Path(f).suffix in SOURCE_EXTENSIONS]
+    source = [f for f in files if _source.is_source(_source.REPO_ROOT / f)]
     docs = [f for f in files if f.startswith(DOC_PREFIXES)]
 
     if len(source) < SOURCE_FLOOR or docs:

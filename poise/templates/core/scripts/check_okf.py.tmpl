@@ -7,7 +7,7 @@ REMEDIATION line so an agent can fix it in the same turn.
 
 Checks:
   - every non-reserved .md has a parseable frontmatter block with `type`
-  - legacy (pre-OKF) poise docs → points at `make migrate-docs`
+  - legacy (pre-OKF) poise docs → points at the poise upgrade
   - `status` is draft | stable | deprecated when present
   - index.md carries no frontmatter (root may carry only okf_version)
   - index.md listings match the files on disk
@@ -28,7 +28,13 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _config  # noqa: E402
 import _okf  # noqa: E402
+
+# `"docs": {"frontmatter": false}` in poise.json: docs/ are plain Markdown.
+# Frontmatter is then neither required nor checked; index listings, links and
+# plans work as before (titles come from each file's first heading).
+FRONTMATTER: bool = bool(_config.load()["docs"]["frontmatter"])
 
 LEGACY_HINT = re.compile(r"^\*\*(Status|Created|Completed|Date)\*\*:", re.MULTILINE)
 LOG_HEADING = re.compile(r"^##\s+(.*)$", re.MULTILINE)
@@ -45,6 +51,8 @@ def _rel(path: Path) -> str:
 # ── conformance ──────────────────────────────────────────────────────────
 
 def conformance_findings(docs: Path | None = None) -> list[str]:
+    if not FRONTMATTER:
+        return []
     docs = docs or _okf.docs_dir()
     findings: list[str] = []
     for path in _okf.iter_concepts(docs):
@@ -61,14 +69,14 @@ def conformance_findings(docs: Path | None = None) -> list[str]:
             if path.name == "README.md" or LEGACY_HINT.search(text):
                 findings.append(
                     f"OKF_LEGACY: {_rel(path)} — pre-OKF poise format. "
-                    "REMEDIATION: run `make migrate-docs` (dry run), then "
-                    "`make migrate-docs APPLY=1`."
+                    "REMEDIATION: ask your agent to \"upgrade harness\"; poise's "
+                    "migrate_okf.py converts these files."
                 )
             else:
                 findings.append(
                     f"OKF_NO_FRONTMATTER: {_rel(path)} — missing frontmatter. "
                     "REMEDIATION: start the file with a '---' block containing at "
-                    "least `type:` (see docs/index.md), or run `make migrate-docs`."
+                    "least `type:` (see docs/index.md)."
                 )
             continue
         if not str(meta.get("type", "")).strip():
@@ -264,7 +272,7 @@ def main() -> int:
     for finding in findings:
         print(finding)
     if not findings:
-        print("OKF: docs/ bundle is conformant.")
+        print("OKF: docs/ bundle is conformant." if FRONTMATTER else "Docs: index listings are up to date.")
     return 1 if ("--fail-on-any" in sys.argv and findings) else 0
 
 

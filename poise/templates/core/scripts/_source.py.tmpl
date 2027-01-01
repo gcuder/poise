@@ -1,0 +1,349 @@
+#!/usr/bin/env python3
+"""
+Source files and their imports for {{REPO_NAME}}.
+
+One place answers three questions for every script in the harness:
+  - is this path a source file?        is_source()
+  - is it a test?                      is_test()
+  - what does it import?               imports()
+
+imports() reads Python with `ast` and TypeScript / JavaScript, Go and Rust
+with regular expressions. It is a boundary checker's view of a file, not a
+compiler's: it finds import statements, resolves the ones that point into this
+repo to a repo-relative path, and keeps the package name of the rest.
+
+Standard library only. Never raises on a file it cannot read.
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+import os
+import re
+from pathlib import Path
+from typing import NamedTuple
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+SOURCE_EXTENSIONS = {
+    ".py", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".go",
+    ".rs", ".java", ".kt", ".rb", ".php", ".cs", ".swift", ".scala", ".c", ".h",
+    ".cc", ".cpp", ".hpp", ".vue", ".svelte",
+}
+JS_EXTENSIONS = {".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"}
+# Languages imports() can read. Boundaries are not checked for anything else.
+IMPORT_EXTENSIONS = {".py", ".go", ".rs"} | JS_EXTENSIONS
+
+SKIP_DIRS = {
+    ".venv", "venv", "__pycache__", ".git", "scripts", "migrations", "node_modules",
+    "dist", "build", "target", "vendor", ".worktrees", ".next", "coverage",
+}
+TEST_DIRS = {"tests", "test", "__tests__", "spec", "specs", "e2e", "testdata", "fixtures"}
+TEST_NAME = re.compile(r"^test_.*\.py$|_test\.(py|go|rs)$|\.(test|spec)\.[a-z]+$|^conftest\.py$")
+
+
+def rel(path: Path | str) -> Path:
+    """Repo-relative path, so a parent directory's name never decides anything."""
+    path = Path(path)
+    try:
+        return path.resolve().relative_to(REPO_ROOT)
+    except (OSError, ValueError):
+        return path
+
+
+def is_test(path: Path | str) -> bool:
+    path = rel(path)
+    return bool(TEST_NAME.search(path.name)) or any(part in TEST_DIRS for part in path.parts[:-1])
+
+
+_harness: set[str] | None = None
+
+
+def is_harness(path: Path | str) -> bool:
+    """A file poise generated and manages (scripts/, the agent adapters)."""
+    global _harness
+    if _harness is None:
+        try:
+            _harness = set(json.loads((REPO_ROOT / "scripts" / ".poise-manifest.json").read_text())["files"])
+        except (OSError, ValueError, KeyError, TypeError):
+            _harness = set()
+    return rel(path).as_posix() in _harness
+
+
+def is_source(path: Path | str) -> bool:
+    """A file the plan gate counts: source code that is not docs, a test, or the harness itself."""
+    path = rel(path)
+    return (path.suffix in SOURCE_EXTENSIONS and "docs" not in path.parts
+            and not is_test(path) and not is_harness(path))
+
+
+def is_checked(path: Path | str, extensions: set[str]) -> bool:
+    """A file the linters read: right extension, not vendored, not a test."""
+    path = rel(path)
+    return (path.suffix in extensions and not is_test(path)
+            and not any(part in SKIP_DIRS for part in path.parts))
+
+
+def walk(extensions: set[str]) -> list[Path]:
+    """Every checked file in the repo, without descending into skipped directories."""
+    found: list[Path] = []
+    for directory, subdirs, names in os.walk(REPO_ROOT):
+        subdirs[:] = [d for d in subdirs if d not in SKIP_DIRS and d not in TEST_DIRS]
+        for name in names:
+            path = Path(directory) / name
+            if is_checked(path, extensions):
+                found.append(path)
+    return sorted(found)
+
+
+PATCH_FILE = re.compile(r"^\*\*\* (?:Add|Update|Delete) File: (.+?)\s*$|^\*\*\* Move to: (.+?)\s*$", re.MULTILINE)
+
+
+def patch_paths(patch: str) -> list[str]:
+    """Files named in an apply_patch body (`*** Update File: path`)."""
+    return [a or b for a, b in PATCH_FILE.findall(patch or "")]
+
+
+def edited_paths(tool_input: dict) -> list[str]:
+    """Files an edit tool touches, whatever shape the agent sends.
+
+    Claude Code sends `file_path`, OpenCode `filePath`, Pi `path`; Codex sends
+    an apply_patch body in `command` whose headers name the files.
+    """
+    paths = [tool_input.get(key) for key in ("file_path", "filePath", "path")]
+    for key in ("command", "patch", "patchText", "input"):
+        text = tool_input.get(key)
+        if isinstance(text, str) and "*** " in text:
+            paths += patch_paths(text)
+    return list(dict.fromkeys(p.strip() for p in paths if isinstance(p, str) and p.strip()))
+
+
+def hook_files(payload: dict) -> list[Path]:
+    """Absolute paths of the files a hook payload edits, inside this repo only."""
+    base = Path(str(payload.get("cwd") or REPO_ROOT))
+    found: list[Path] = []
+    for name in edited_paths(payload.get("tool_input") or {}):
+        path = (base / name).resolve()
+        if path == REPO_ROOT or REPO_ROOT in path.parents:
+            found.append(path)
+    return found
+
+
+# ── Imports ──────────────────────────────────────────────────────────────────
+
+
+class Import(NamedTuple):
+    line: int
+    name: str                     # package as written ("" when it points into the repo)
+    sep: str                      # what separates package segments in this language
+    path: tuple[str, ...] | None  # repo-relative parts when it points into the repo
+
+
+def _read(path: Path) -> str:
+    try:
+        return path.read_text(errors="ignore")
+    except OSError:
+        return ""
+
+
+def _blank_comments(text: str) -> str:
+    """Drop block and whole-line comments, keeping line numbers."""
+    text = re.sub(r"/\*.*?\*/", lambda m: "\n" * m.group().count("\n"), text, flags=re.DOTALL)
+    return re.sub(r"^[ \t]*//.*$", "", text, flags=re.MULTILINE)
+
+
+def _line(text: str, offset: int) -> int:
+    return text.count("\n", 0, offset) + 1
+
+
+def _inside(parts: list[str]) -> tuple[str, ...] | None:
+    """Normalise path parts; None when they climb out of the repo."""
+    out: list[str] = []
+    for part in parts:
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if not out:
+                return None
+            out.pop()
+        else:
+            out.append(part)
+    return tuple(out)
+
+
+def _python(path: Path) -> list[Import]:
+    try:
+        tree = ast.parse(_read(path))
+    except (SyntaxError, ValueError):
+        return []
+    found: list[Import] = []
+    base = list(rel(path).parent.parts)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            found += [Import(node.lineno, alias.name, ".", None) for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                # `from google.cloud import storage` → google.cloud.storage
+                dotted = ".".join(p for p in (node.module, alias.name) if p and p != "*")
+                if not dotted:
+                    continue
+                if node.level:
+                    up = [".."] * (node.level - 1)
+                    found.append(Import(node.lineno, "", ".", _inside(base + up + dotted.split("."))))
+                else:
+                    found.append(Import(node.lineno, dotted, ".", None))
+    return found
+
+
+JS_IMPORT = re.compile(
+    r"""\b(?:import|export)\b[^'"`;()]*?\bfrom\s*['"]([^'"\n]+)['"]"""
+    r"""|\bimport\s*['"]([^'"\n]+)['"]"""
+    r"""|\b(?:import|require)\s*\(\s*['"]([^'"\n]+)['"]\s*\)""")
+_aliases: list[tuple[str, str]] | None = None
+
+
+def _js_aliases() -> list[tuple[str, str]]:
+    """(import prefix, repo-relative path prefix), longest first.
+
+    Read from `compilerOptions.paths` in tsconfig.json / jsconfig.json, after
+    the common `@/`, `~/` and `#/` defaults.
+    """
+    global _aliases
+    if _aliases is not None:
+        return _aliases
+    src = "src/" if (REPO_ROOT / "src").is_dir() else ""
+    found = {"@/": src, "~/": src, "#/": src}
+    for name in ("tsconfig.json", "jsconfig.json", "tsconfig.base.json"):
+        text = re.sub(r",(\s*[}\]])", r"\1", _blank_comments(_read(REPO_ROOT / name)))
+        try:
+            options = json.loads(text).get("compilerOptions") or {}
+        except (ValueError, AttributeError):
+            continue
+        base = str(options.get("baseUrl") or ".").strip("./")
+        for key, targets in (options.get("paths") or {}).items():
+            if not (isinstance(targets, list) and targets and key.endswith("*")):
+                continue
+            target = "/".join(p for p in (base, str(targets[0]).rstrip("*").lstrip("./")) if p)
+            found[key[:-1]] = target if not target or target.endswith("/") else target + "/"
+    _aliases = sorted(found.items(), key=lambda item: -len(item[0]))
+    return _aliases
+
+
+def _javascript(path: Path) -> list[Import]:
+    text = _blank_comments(_read(path))
+    base = list(rel(path).parent.parts)
+    found: list[Import] = []
+    for match in JS_IMPORT.finditer(text):
+        group = match.lastindex or 1
+        spec, line = match.group(group), _line(text, match.start(group))
+        if spec.startswith("."):
+            found.append(Import(line, "", "/", _inside(base + spec.split("/"))))
+            continue
+        alias = next(((p, t) for p, t in _js_aliases() if spec.startswith(p)), None)
+        if alias:
+            found.append(Import(line, "", "/", _inside((alias[1] + spec[len(alias[0]):]).split("/"))))
+        else:
+            found.append(Import(line, spec, "/", None))
+    return found
+
+
+def _nearest(path: Path, name: str) -> Path | None:
+    """The closest directory at or above `path` (inside the repo) holding `name`."""
+    directory = rel(path).parent
+    while True:
+        if (REPO_ROOT / directory / name).is_file():
+            return directory
+        if directory == directory.parent:
+            return None
+        directory = directory.parent
+
+
+GO_IMPORT = re.compile(r'^import\s*\((.*?)^\)|^import\s+(?:[\w.]+\s+)?"([^"\n]+)"', re.MULTILINE | re.DOTALL)
+GO_SPEC = re.compile(r'"([^"\n]+)"')
+
+
+def _go(path: Path) -> list[Import]:
+    text = _blank_comments(_read(path))
+    home = _nearest(path, "go.mod")
+    module = ""
+    if home is not None:
+        declared = re.search(r"^module\s+(\S+)", _read(REPO_ROOT / home / "go.mod"), re.MULTILINE)
+        module = declared.group(1) if declared else ""
+    found: list[Import] = []
+    for match in GO_IMPORT.finditer(text):
+        specs = ([(m.group(1), match.start(1) + m.start(1)) for m in GO_SPEC.finditer(match.group(1))]
+                 if match.group(1) is not None else [(match.group(2), match.start(2))])
+        for spec, offset in specs:
+            line = _line(text, offset)
+            if module and (spec == module or spec.startswith(module + "/")):
+                inner = spec[len(module):].split("/")
+                found.append(Import(line, "", "/", _inside([*home.parts, *inner])))
+            else:
+                found.append(Import(line, spec, "/", None))
+    return found
+
+
+RS_USE = re.compile(r"^[ \t]*(?:pub(?:\([^)]*\))?\s+)?use\s+([^;]+);", re.MULTILINE)
+RS_INLINE = re.compile(r"\bcrate::([A-Za-z_]\w*)")
+
+
+def _rust_paths(tree: str) -> list[str]:
+    """`a::{b, c::{d, e}}` → a::b, a::c::d, a::c::e."""
+    tree = tree.strip()
+    start = tree.find("{")
+    if start < 0:
+        return [re.sub(r"\s+as\s+\w+$", "", tree).strip()]
+    depth, parts, current = 0, [], ""
+    for char in tree[start + 1:tree.rfind("}")]:
+        depth += char == "{"
+        depth -= char == "}"
+        if char == "," and depth == 0:
+            parts.append(current)
+            current = ""
+        else:
+            current += char
+    return [p for part in [*parts, current] if part.strip() for p in _rust_paths(tree[:start] + part.strip())]
+
+
+def _rust(path: Path) -> list[Import]:
+    text = _blank_comments(_read(path))
+    here = rel(path)
+    home = _nearest(path, "Cargo.toml")
+    crate = [*home.parts, "src"] if home is not None else ["src"]
+    own = [*here.parent.parts] + ([] if here.stem in ("mod", "lib", "main") else [here.stem])
+    found: list[Import] = []
+    for match in RS_USE.finditer(text):
+        line = _line(text, match.start(1))
+        for item in _rust_paths(re.sub(r"\s+", " ", match.group(1))):
+            segments = [s for s in item.split("::") if s and s != "*"]
+            if segments and segments[-1] == "self":
+                segments.pop()
+            if not segments:
+                continue
+            if segments[0] == "crate":
+                found.append(Import(line, "", "::", _inside(crate + segments[1:])))
+            elif segments[0] in ("super", "self"):
+                ups = sum(1 for s in segments if s == "super")
+                rest = [s for s in segments if s not in ("super", "self")]
+                found.append(Import(line, "", "::", _inside(own + [".."] * ups + rest)))
+            else:
+                found.append(Import(line, "::".join(segments), "::", None))
+    # `crate::db::save()` written inline, with no `use`.
+    for match in RS_INLINE.finditer(text):
+        found.append(Import(_line(text, match.start()), "", "::", _inside(crate + [match.group(1)])))
+    return found
+
+
+def imports(path: Path | str) -> list[Import]:
+    """Every import in the file; [] for a language this module cannot read."""
+    path = Path(path)
+    if path.suffix == ".py":
+        return _python(path)
+    if path.suffix in JS_EXTENSIONS:
+        return _javascript(path)
+    if path.suffix == ".go":
+        return _go(path)
+    if path.suffix == ".rs":
+        return _rust(path)
+    return []

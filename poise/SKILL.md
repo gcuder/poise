@@ -1,6 +1,6 @@
 ---
 name: harness-generator
-version: "1.2.0"
+version: "2.0.0"
 description: >
   Generate a complete agent harness for any repository. Produces AGENTS.md,
   a boundary linter with remediation messages, structural tests, an OKF
@@ -14,20 +14,40 @@ description: >
 
 Generate a complete OpenAI-style agent harness for any repository.
 Works with Claude Code, Codex, OpenCode, Pi, or any coding agent.
-Resolve all `templates/` paths relative to this skill's directory, not the
+Resolve `scripts/` and `templates/` relative to this skill's directory, not the
 repository receiving the generated harness.
+
+**How the work is split.** You decide what needs judgment: the layer order,
+the package rules, the prose in `docs/`. Everything mechanical is done by a
+script, the same way every time:
+
+```
+python3 <skill>/scripts/poise.py detect  --repo <repo> [--write]
+python3 <skill>/scripts/poise.py init    --repo <repo>
+python3 <skill>/scripts/poise.py doctor  --repo <repo>
+python3 <skill>/scripts/poise.py upgrade --repo <repo> [--dry-run] [--force]
+```
+
+`<skill>` is this skill's directory. Do not copy or fill templates by hand:
+write your decisions into `poise.json` and run the script.
+
+**Every rule is data.** The generated repo has one `poise.json` at its root:
+layers, package rules, style limits, post-edit commands, command-guard
+patterns, plan-gate settings. The scripts in `scripts/` and all four agent
+adapters read it. Nothing repo-specific is written into a script or a hook.
 
 **Upgrade mode.** If the target repo already has `AGENTS.md` and
 `docs/exec-plans/`, it was harnessed before. Skip to **Phase U** at the end of
 this file instead of regenerating from scratch.
 
-**Docs format.** Everything under `docs/` is an
+**Docs format.** By default everything under `docs/` is an
 [OKF v0.2](https://github.com/GoogleCloudPlatform/knowledge-catalog/blob/main/okf/SPEC.md)
 bundle: each `.md` file except `index.md` / `log.md` starts with YAML
 frontmatter carrying at least `type`, plus `title`, a one-line `description`,
-`tags`, and `generated: {by, at}`. When filling templates, set `POISE_VERSION` to this
-skill's `version` (frontmatter above), `GENERATED_AT` to the current UTC time
-(`2026-01-31T14:05:00Z` form), and `QUALITY_STALE_AFTER` to 90 days later.
+`tags`, and `generated: {by, at}`. The script fills the version and timestamps.
+If the user wants plain Markdown docs, set `"docs": {"frontmatter": false}` in
+`poise.json` before `init`: docs are then generated without frontmatter and
+nothing checks for it.
 
 **Tags.** There is no fixed tag list. Choose `TAGS` for each doc from what that
 doc covers in this repo: the modules, layers, domain concepts and technologies
@@ -41,6 +61,12 @@ the same word for the same thing, so tags work as filters across docs.
 ## Phase 1 — Discovery
 
 Read before writing anything. Do not generate files until Phase 2 is confirmed.
+
+Start with `poise.py detect --repo <repo>`. It prints a starter `poise.json`
+(language, commands, post-edit checks and style defaults it found, agents
+already set up) and lists the source directories that are candidates for
+layers. Treat it as a draft: the steps below confirm or correct each part and
+fill in what the script cannot know.
 
 ### 1.1 Read root files
 
@@ -64,7 +90,8 @@ its purpose. Record as `RAW_MODULES` = list of (dir_name, inferred_purpose).
 ### 1.3 Infer the layer model
 
 Derive an ordered dependency chain: each layer may import from the layers
-before it, never from one after it. (`api` may import `schemas` directly; that
+before it, never from one after it. A layer is a directory name; it may sit
+anywhere in the tree (`app/db/`, `src/db/`, `internal/db/`). (`api` may import `schemas` directly; that
 is not a violation. `schemas` importing `api` is.)
 
 Common patterns:
@@ -98,10 +125,15 @@ Packages that must only be used in one specific layer:
 | Cloud storage (google.cloud.storage, boto3, @aws-sdk/s3) | storage layer |
 | Secret manager | config / settings layer |
 
-Record as `RESTRICTED_PACKAGES` = list of (package, allowed_layer, remediation_hint).
-Use the full dotted package name as it is imported (`google.cloud.storage`, not
-`google`): a rule covers the package and its submodules, in every import
-spelling.
+Record as `RESTRICTED_PACKAGES` = list of (package, allowed_layers, remediation).
+Write the package as it is imported in that language: `google.cloud.storage`
+(Python), `@aws-sdk/client-s3` (TypeScript), `github.com/jackc/pgx` (Go),
+`sqlx` or `aws_sdk_s3::primitives` (Rust). A rule covers the package and
+everything below it, in every import spelling.
+
+The boundary linter reads **Python, TypeScript / JavaScript, Go and Rust**. For
+any other language it checks nothing and says so in its output and in the
+session brief. Tell the user; do not present it as enforcement.
 
 ### 1.6 Identify forbidden packages
 
@@ -112,7 +144,13 @@ Record as `FORBIDDEN_PACKAGES` = list of (package, reason, alternative).
 ### 1.7 Read test setup
 
 Test runner (pytest / jest / go test / cargo test), test location,
-test command. Record as `TEST_RUNNER`, `TEST_COMMAND`.
+test command. Record in `commands.test`. Also confirm `commands.lint`,
+`commands.format`, `commands.typecheck`, `commands.run`, `commands.deploy`, and
+the `checks` list: the formatter and linter to run on one file right after an
+edit, as argv with `{file}` for the path, e.g.
+`{"extensions": [".py"], "command": "ruff", "args": ["check", "{file}"]}`.
+Prefer commands the repo already uses. Leave `checks` empty only if the repo
+has none, and say so in the handoff.
 
 ### 1.8 Style invariants
 
@@ -141,7 +179,14 @@ can accept all defaults with one word.
 5. **`COMPONENT_RULES`** — optional list of `{"glob", "required", "hint"}`.
    Skip if the user has no component-structure rule.
 
-Record as `STYLE_INVARIANTS`.
+Record as `STYLE_INVARIANTS` (the `style` section of `poise.json`).
+
+Ask about the command guard too: it blocks `rm -rf` on root-like targets,
+`DROP TABLE|DATABASE`, and commands that print `.env` files or secret
+variables. Add `DEPLOY_TARGET`-specific patterns under `guard.dangerous` (e.g.
+`kubectl\\s+delete\\s+namespace`) and project secret names under
+`guard.secrets`. Keep patterns narrow: a guard that blocks ordinary work gets
+switched off.
 
 ### 1.9 References seed
 
@@ -161,7 +206,7 @@ Ask the user which coding agent(s) they use:
 - Other (describe)
 - Multiple (list them)
 
-Record as `AGENTS` = list of agent names.
+Record as `agents`: any of `claude-code`, `codex`, `opencode`, `pi`.
 
 ### 1.11 Confirm before generating
 
@@ -209,341 +254,150 @@ Does this look right? Any corrections before I generate?
 
 ## Phase 2 — Generation
 
-Generate files in order. After each file, state what was generated and why
-one key decision was made. Reference the template files in `templates/`.
+### 2.1 Write poise.json
 
-### 2.1 Core files (always generated)
+Write the confirmed discovery into `<repo>/poise.json` (start from
+`poise.py detect --repo <repo> --write`, then edit it):
 
-#### AGENTS.md
-Use: `templates/core/AGENTS.md.tmpl`
-
-Fill all `{{PLACEHOLDERS}}`. Keep under 100 lines.
-If content exceeds 100 lines, move it to `docs/`.
-
-The template's `## Read before you act` and `## Non-negotiable rules` H2
-sections are extracted verbatim at runtime by `scripts/session_brief.py` and
-injected at session start — keep both headings exactly as written so the brief
-finds them.
-
-Note: Claude Code also reads `CLAUDE.md`. If the agent list includes
-Claude Code, create `CLAUDE.md` as a one-line redirect:
-```markdown
-# See AGENTS.md
+```json
+{
+  "repo_name": "shop-api",
+  "description": "Order and inventory API for the web shop.",
+  "language": "python",
+  "agents": ["claude-code", "codex"],
+  "layers": ["schemas", "db", "services", "api"],
+  "cross_cutting": ["core"],
+  "restricted_packages": [
+    {"package": "sqlalchemy", "allowed_layers": ["db"],
+     "remediation": "Query through a function in db/. See docs/conventions.md#database."}
+  ],
+  "forbidden_packages": [
+    {"package": "onnxruntime",
+     "remediation": "Call the inference service over HTTP. See docs/decisions/001-inference-sidecar.md."}
+  ],
+  "style": {
+    "max_file_lines": 400,
+    "source_extensions": [".py"],
+    "banned_logging": [{"pattern": "\\bprint\\s*\\(", "label": "print()"}],
+    "logger_hint": "Use logging.getLogger(__name__) with structured fields.",
+    "naming_rules": [],
+    "component_rules": []
+  },
+  "commands": {"run": "uvicorn app.main:app --reload", "test": "pytest -q",
+               "lint": "ruff check .", "typecheck": "mypy .", "format": "ruff format .", "deploy": ""},
+  "checks": [
+    {"extensions": [".py"], "command": "ruff", "args": ["format", "{file}"]},
+    {"extensions": [".py"], "command": "ruff", "args": ["check", "{file}"]}
+  ],
+  "guard": {"dangerous": [], "secrets": []},
+  "plan_gate": {"threshold": 2, "stale_days": 30, "commit": "agent"},
+  "docs": {"frontmatter": true}
+}
 ```
 
-#### scripts/check_architecture.py
-Use: `templates/core/scripts/check_architecture.py.tmpl`
+**Remediation text is the highest-value thing you write.** Each `remediation`
+is printed after the violation and read by the agent in the same turn. Say
+what to do instead (the specific module or function) and where to read more
+(a docs file and section). "Not allowed" wastes a turn.
 
-Fill `LAYERS`, `CROSS_CUTTING`, `RESTRICTED_PACKAGES`, `FORBIDDEN_PACKAGES`.
+`plan_gate.commit` decides what the commit-time gate does: `agent` (default)
+blocks commits made by a coding agent and only warns a person, `block` holds
+everyone to it, `off` disables it.
 
-This checker reads **Python imports only**. It resolves package-prefixed
-imports (`from app.db import models` → `db`; the `app` prefix is detected from
-the directory tree) and relative imports. For any other language, write a
-checker for that language that prints the same `BOUNDARY VIOLATION … REMEDIATION:`
-format, or generate none and say in the handoff that boundaries are not
-checked. Never wire the Python checker to files it cannot read.
+### 2.2 Run the generator
 
-**Critical**: every violation must include a `REMEDIATION:` line with:
-- What is wrong
-- What to do instead (specific module/function to use)
-- Where to read more (specific docs file + section)
+```
+python3 <skill>/scripts/poise.py init --repo <repo>
+```
 
-Generic remediation messages defeat the purpose. Be specific.
+It validates `poise.json`, then writes:
 
-#### tests/test_architecture.py
-Use: `templates/core/tests/test_architecture.py.tmpl`
+- **Managed files** — rewritten by every `upgrade`, never edited by hand:
+  `scripts/*.py`, `poise.mk`, `tests/test_architecture.py` and
+  `tests/test_style.py` (Python repos), and each agent's adapter files.
+- **Your files** — written once, never overwritten: `AGENTS.md`, `CLAUDE.md`,
+  `docs/**`, `Makefile`, `lefthook.yml`, `WORKFLOW.md` (Codex).
+- **Merged files** — existing content is kept, poise adds its part:
+  `.claude/settings.json` (hooks), `.codex/config.toml` (a marked block),
+  `.opencode/opencode.json` (`instructions`), an existing `Makefile` (one
+  `include poise.mk` line), `.gitignore`, `.gitattributes`.
 
-Write one test per restricted package, one per forbidden package.
-Each assertion error must include a remediation instruction. The template
-imports the layer model and the import parser from `scripts/check_architecture.py`
-— do not copy the rules into the test file.
+It ends with the list of placeholders it left for you.
 
-#### scripts/check_style.py
-Use: `templates/core/scripts/check_style.py.tmpl`
+What the scripts in `scripts/` do (all standard library, all read `poise.json`):
 
-Fill `MAX_FILE_LINES`, `BANNED_LOGGING_CALLS`, `LOGGER_HINT`, and
-(if provided) `NAMING_RULES` and `COMPONENT_RULES` from `STYLE_INVARIANTS`.
-Fill `SOURCE_EXTENSIONS` from `LANGUAGE` (`{".py"}`, `{".ts", ".tsx"}`, etc.).
+| Script | Job |
+|---|---|
+| `check_architecture.py` | Boundary linter: layer order, restricted and forbidden packages. Python, TS/JS, Go, Rust |
+| `check_style.py` | File size, banned logging calls, naming and component rules. Any language |
+| `post_edit.py` | Runs `checks`, then both linters, on files an agent just edited. Called by every adapter and by lefthook |
+| `guard_command.py` | Command guard. Called by every adapter before a shell command |
+| `require_plan.py` | Plan gate: edit-time (`--pretooluse`) and commit-time (`--staged`) |
+| `session_brief.py` | Rules from `AGENTS.md` + the live plan, printed at session start |
+| `nudge_plan.py`, `nudge_docs.py` | Advisory reminders at prompt time and end of turn |
+| `capture_plan.py`, `archive_plans.py` | Save an approved plan; move a finished one to `completed/` in its commit |
+| `check_okf.py`, `gc_static.py` | Docs checks, index listings, doc-gardening sweep |
+| `_config.py`, `_source.py`, `_plans.py`, `_okf.py` | Shared helpers |
 
-Every violation must include a `REMEDIATION:` line, same convention as
-`check_architecture.py`.
+### 2.3 Fill in what needs judgment
 
-#### tests/test_style.py
-Use: `templates/core/tests/test_style.py.tmpl`
+`init` leaves `{{PLACEHOLDER}}` markers only where a person's understanding of
+the repo is needed. Fill every one, then delete the `<!-- … -->` guidance
+comments next to them:
 
-Write one test per `BANNED_LOGGING_CALL`, one per `NAMING_RULE`, one per
-`COMPONENT_RULE`. If `NAMING_RULES` / `COMPONENT_RULES` are empty, omit
-those test sections (the `{{...}}` blocks become empty).
+- **docs/architecture.md** — the overview paragraph, one row per layer in the
+  module table (what it owns, what it may import), the cross-cutting and
+  external-dependency tables, `TAGS`.
+- **docs/conventions.md** — ✅/❌ code examples for each restricted package and
+  each enabled style rule, plus error-handling, secrets and test conventions.
+  Every `See docs/conventions.md#…` anchor used in a `remediation` must resolve
+  to a section here, including `#secrets` (the command guard points at it).
+- **docs/workflows.md** — prerequisites, setup, test variants, deploy.
+- **docs/quality.md** — `TAGS`; add one known-gap row per forbidden package.
+- **AGENTS.md** — already filled from `poise.json`. Read it once; keep it under
+  100 lines. Its `## Read before you act` and `## Non-negotiable rules`
+  headings are read by `session_brief.py` at runtime: keep them as written.
 
-#### scripts/gc_static.py
-Use: `templates/core/scripts/gc_static.py.tmpl`
+Then write what no template covers:
 
-Copy as-is — script is language-agnostic. Only `{{REPO_NAME}}` to fill.
+- **docs/decisions/NNN-slug.md** — one ADR per forbidden package or significant
+  constraint, from `templates/core/docs/decisions/ADR-template.md`. Pick one
+  `decision_status` (`accepted` for constraints already in the code).
+- **docs/references/<slug>.md** — one per entry in `REFERENCES_SEED`, with
+  frontmatter `type: Reference`, `title`, `description`, `tags`,
+  `resource: <url>`, `generated`, and a few links.
 
-#### scripts/nudge_plan.py and scripts/nudge_docs.py
-Use: `templates/core/scripts/nudge_plan.py.tmpl`,
-     `templates/core/scripts/nudge_docs.py.tmpl`
+### 2.4 Check
 
-Copy as-is — both scripts are agent-agnostic. Only `{{REPO_NAME}}` to fill.
-These are the shared logic that all adapters' prompt-time / stop-time
-hooks delegate to. Advisory only — exit 0 always.
+```
+python3 <skill>/scripts/poise.py doctor --repo <repo>
+make -C <repo> docs-index check-docs
+```
 
-`nudge_plan.py` does two jobs every turn: it re-surfaces any active plan (so
-the agent keeps following it) and, when there is none and the prompt looks
-multi-step, prints an imperative directive to create one before editing. In
-Claude Code plan mode (`permission_mode: "plan"`) it also lists the sections of
-`docs/exec-plans/template.md`, so plan-mode plans take the template's shape. It
-imports `scripts/_plans.py`.
+`doctor` must list no unfilled placeholder and nothing missing; `check-docs`
+must report a conformant bundle. Fix every finding before the handoff.
 
-#### scripts/_okf.py, scripts/check_okf.py, scripts/archive_plans.py, scripts/capture_plan.py, scripts/migrate_okf.py
-Use the matching `templates/core/scripts/*.py.tmpl`.
+### 2.5 What each agent gets
 
-Copy as-is — agent-agnostic, standard library only. Only `{{REPO_NAME}}` to fill.
+Read `templates/agents/<agent>/ADAPTER.md` for an agent before handing it off.
+All four get the same behaviour from the same scripts:
 
-- `_okf.py` — shared OKF frontmatter reader/writer (no PyYAML), type inference
-  by path, trust tier and `stale_after` helpers. Imported by the others.
-- `check_okf.py` — advisory conformance check (`make check-docs`); exit 0
-  unless `--fail-on-any`. `--write-index` regenerates every `index.md`
-  listing below its `<!-- okf:listing -->` marker (`make docs-index`).
-- `archive_plans.py` — moves fully ticked plans to `completed/`, sets
-  `status: stable` + `completed_at`, appends to `docs/exec-plans/log.md`.
-  Never overwrites history. `--stage` is the last lefthook pre-commit job: it
-  archives, then stages `docs/exec-plans/` and the index listings, so the move
-  lands in the commit that finishes the plan. `--check` moves nothing and names
-  finished plans; the Claude Code Stop hook and Pi use it to ask for a commit.
-- `capture_plan.py` — saves an approved plan-mode plan as an OKF exec plan
-  (`status: draft`, `verified` by `human:<git user.email>`), then names any
-  missing required section and any unresolved open question (advisory).
-  Called by the Claude Code ExitPlanMode hook, which passes the plan on stdin.
-- `migrate_okf.py` — upgrades pre-OKF poise docs in place (`make migrate-docs`,
-  dry run unless `APPLY=1`). Used by Phase U.
+| | Claude Code | Codex | OpenCode | Pi |
+|---|---|---|---|---|
+| Rules + live plan at session start | ✓ | ✓ | ✓ | ✓ |
+| Plan gate when editing | ✓ | ✓ | ✓ | ✓ |
+| Checks after each edit | ✓ | ✓ | ✓ | ✓ |
+| Command guard | ✓ | ✓ | ✓ | ✓ |
+| Plan command | plan mode (saved automatically) | follows `WORKFLOW.md` | `/plan` | `/plan` |
+| End-of-turn reminders | ✓ | ✓ | ✓ | ✓ |
 
-#### scripts/_plans.py, scripts/session_brief.py, scripts/require_plan.py
-Use: `templates/core/scripts/_plans.py.tmpl`,
-     `templates/core/scripts/session_brief.py.tmpl`,
-     `templates/core/scripts/require_plan.py.tmpl`
+Things the user must do, per agent. Say them in the handoff:
 
-Copy as-is — agent-agnostic. Only `{{REPO_NAME}}` to fill.
-
-- `_plans.py` — shared active-plan parser. Single source of truth for reading
-  `docs/exec-plans/active/` and the `- [ ]` / `- [x]` convention; reads the
-  plan title from OKF frontmatter. Also holds the plan shape
-  (`PLAN_SECTIONS`, `REQUIRED_SECTIONS`) and the `missing_sections` /
-  `open_questions` checks. Imported by the scripts below and by
-  `archive_plans.py`.
-- `session_brief.py` — the **SessionStart brief**. Extracts the `Read before
-  you act` + `Non-negotiable rules` sections from `AGENTS.md` at runtime and
-  appends any active plan with its remaining steps. This is the guarantee that
-  rules + plan reach context every session. Adapters with a session-start
-  event call it; exit 0 always. Disable with `POISE_BRIEF=0`.
-- `require_plan.py` — the **plan gate** (ON by default). `--pretooluse` blocks
-  edits (exit 2) once a task touches more than two source files with no active
-  plan; `--staged` is the lefthook commit-time backstop (exit 1). Everything
-  under `docs/` is exempt, so writing the plan is never blocked. Disable with
-  `POISE_GATE=0`. This is a deliberate gate — the harness's default posture is
-  nudges, but plan-before-edit is enforced because advisory plan nudges alone
-  get ignored.
-
-#### Makefile
-Use: `templates/core/Makefile.tmpl`
-If a Makefile already exists, add harness targets without removing existing ones.
-
-#### lefthook.yml
-Use: `templates/core/lefthook.yml.tmpl`
-Adapt format/lint commands to `LANGUAGE`. The `plan-gate` pre-commit command
-(`python3 scripts/require_plan.py --staged`) is the agent-agnostic backstop for
-the plan gate — keep it (it covers agents without an edit-time hook, e.g. Codex).
-Keep the `plan-archive` job last: it moves finished plans in the commit that
-finishes them and stages them with their `index.md` listings. Jobs run in order,
-so it only runs after every check has passed.
-
-#### docs/index.md
-Use: `templates/core/docs/index.md.tmpl`. The bundle root; carries
-`okf_version: "0.2"`. The listing below the marker is generated in the last
-docs step — do not write it by hand.
-
-#### docs/architecture.md
-Write from scratch using `LAYER_MODEL` and `RAW_MODULES`.
-Include: ASCII layer diagram, module responsibility table, external
-dependencies table, cross-cutting section.
-Use: `templates/core/docs/architecture.md.tmpl`
-
-#### docs/conventions.md
-Write from scratch using `LANGUAGE`, `FRAMEWORK`, `RESTRICTED_PACKAGES`,
-and `STYLE_INVARIANTS`. Include ✅/❌ code examples for each restricted
-package boundary AND for each enabled style invariant (file size, logging,
-naming, components). The `See docs/conventions.md#…` anchors emitted by
-both linters must resolve to a section in this file.
-Use: `templates/core/docs/conventions.md.tmpl`
-
-#### docs/workflows.md
-Write from scratch using `EXISTING_COMMANDS`, `DEPLOY_TARGET`.
-Use: `templates/core/docs/workflows.md.tmpl`
-
-#### docs/quality.md
-Empty known gaps table. Add one entry per `FORBIDDEN_PACKAGE`.
-Use: `templates/core/docs/quality.md.tmpl`
-
-#### docs/decisions/ — seed ADRs
-Write one ADR for each `FORBIDDEN_PACKAGE` or significant architectural
-constraint discovered in Phase 1. Number sequentially: `001-slug.md`.
-Use: `templates/core/docs/decisions/ADR-template.md`. Fill `ONE_LINE_SUMMARY`
-with the decision in one sentence and pick one `decision_status`
-(`accepted` for constraints already in the code). A `superseded` ADR gets
-OKF `status: deprecated`.
-
-#### docs/exec-plans/, docs/product-specs/, docs/references/
-Copy as-is (language-agnostic), including each `index.md` and `template.md`.
-Create empty `exec-plans/active/` and `exec-plans/completed/` directories.
-For each entry in `REFERENCES_SEED` (§1.9), write `docs/references/<slug>.md`
-with frontmatter `type: Reference`, `title`, `description`, `tags`,
-`resource: <url>`, and `generated`, and a body of a few links (format shown in
-`references/index.md`).
-Sources: `templates/core/docs/exec-plans/`,
-         `templates/core/docs/product-specs/`,
-         `templates/core/docs/references/`
-
-#### Regenerate indexes (last docs step)
-Run `python3 scripts/check_okf.py --write-index`, then
-`python3 scripts/check_okf.py`. Fix every finding before moving on — a fresh
-bundle must report `OKF: docs/ bundle is conformant.`
-
----
-
-### 2.2 Agent adapters (per agent in AGENTS list)
-
-#### Claude Code
-Generate if `AGENTS` includes Claude Code.
-Source directory: `templates/agents/claude-code/`
-
-Files:
-- `.claude/settings.json` — hook registration (SessionStart / PostToolUse / PreToolUse / UserPromptSubmit / Stop)
-- `.claude/hooks/session_start.sh` — print the harness brief (rules + active plan) via `session_brief.py` (SessionStart)
-- `.claude/hooks/post_write.sh` — format → lint → arch check → style check (PostToolUse on Write/Edit)
-- `.claude/hooks/pre_bash.sh` — block destructive commands and secret exposure (PreToolUse on Bash)
-- `.claude/hooks/pre_write_plan_gate.sh` — plan gate via `require_plan.py` (PreToolUse on Write/Edit)
-- `.claude/hooks/exit_plan_mode.sh` — shim for `capture_plan.py`: approved plan → `docs/exec-plans/active/` with OKF frontmatter (PostToolUse on ExitPlanMode)
-- `.claude/hooks/user_prompt_submit.sh` — plan directive + active-plan re-surface via `nudge_plan.py` (UserPromptSubmit)
-- `.claude/hooks/stop_check_plans.sh` — shim for `archive_plans.py --check`: asks the agent once to commit a fully checked plan (Stop)
-- `.claude/hooks/stop_nudge.sh` — docs-update nudge via `nudge_docs.py`, once per session (Stop)
-- `.claude/commands/sync-docs.md` — garbage collection sweep
-- `.claude/commands/plan.md` — manual fallback when plan mode isn't used
-
-Claude Code passes hook input as JSON on stdin and only shows the model what
-each event delivers (see `templates/agents/claude-code/ADAPTER.md`). Keep the
-templates' stdin parsing, `$CLAUDE_PROJECT_DIR` paths, and exit-2-with-stderr
-reporting exactly as written: a hook that prints findings to stdout and exits
-0 runs, but the model never sees the output.
-
-Adapt the three language blocks in `post_write.sh` to `LANGUAGE`, following
-the commented examples in the template (each finding is reported with `say`):
-- Python: `ruff format` + `ruff check` + `check_architecture.py`
-- TypeScript: `prettier --write` + `eslint` + the TypeScript architecture checker, if one was generated
-- Go: `gofmt -w` + `golangci-lint run` + the Go architecture checker, if one was generated
-- Rust: `rustfmt` + `cargo clippy` + the Rust architecture checker, if one was generated
-
-The style check is not a placeholder: `scripts/check_style.py` is regex-based
-and handles every extension in its `SOURCE_EXTENSIONS`.
-
-Also add to `pre_bash.sh` any `DEPLOY_TARGET`-specific dangerous commands, as
-`grep -E` patterns. Keep patterns narrow: a guard that blocks ordinary work
-gets switched off.
-
-#### Codex
-Generate if `AGENTS` includes Codex.
-Source directory: `templates/agents/codex/`
-
-Files:
-- `WORKFLOW.md` — Symphony-compatible workflow definition
-- `.codex/config.toml` — registers SessionStart + UserPromptSubmit + Stop hooks
-  (event → matcher group → handler; keep the template's nesting)
-- `.codex/hooks/session_start.sh` — harness brief (calls `scripts/session_brief.py`)
-- `.codex/hooks/user_prompt_submit.sh` — plan directive + active-plan re-surface (calls `scripts/nudge_plan.py`)
-- `.codex/hooks/stop_nudge.sh` — docs-update nudge (calls `scripts/nudge_docs.py`;
-  prints JSON, because Codex rejects plain text from a Stop hook)
-
-The WORKFLOW.md documents the agent's expected workflow: read AGENTS.md,
-check exec-plans/active/, implement, run quality checks, do not open PR.
-This file is versioned with the code so teams can evolve it.
-
-The hooks share logic with the Claude Code adapter via the scripts/
-directory — Codex calls the same `session_brief.py` / `nudge_plan.py` /
-`nudge_docs.py` so behaviour stays consistent across agents. The plan gate is
-enforced for Codex via the lefthook `plan-gate` (commit-time). Tell the user
-that Codex runs project hooks only in a trusted project and after they review
-them with `/hooks`.
-
-#### OpenCode
-Generate if `AGENTS` includes OpenCode.
-Source directory: `templates/agents/opencode/`
-
-Files:
-- `.opencode/opencode.json` — instructions config pointing to AGENTS.md. Do not
-  add permissions: the schema differs between OpenCode V1 and V2, and the wrong
-  one stops OpenCode from starting
-- `.opencode/plugins/harness.ts` — exports `PoiseHarness`: rules + live plan +
-  plan nudge in the system prompt (`session_brief.py`, `nudge_plan.py`);
-  `tool.execute.before` plan gate (`require_plan.py`) + bash guard;
-  `tool.execute.after` post-write checks appended to the tool result;
-  `session.idle` finished-plan and docs reminders
-- `.opencode/commands/sync-docs.md` — garbage collection
-- `.opencode/commands/plan.md` — execution plan creation
-
-Fill `OPENCODE_CHECKS_JSON` and `OPENCODE_ARCH_CHECK_JSON` exactly like the Pi
-adapter's `PI_CHECKS_JSON` / `PI_ARCH_CHECK_JSON` below (argv specs, `{file}`
-placeholder, `null` when no architecture checker exists for the language), and
-`DANGEROUS_PATTERNS_TS` / `SECRET_PATTERNS_TS` with regex literals or empty
-strings. Keep the plugin's shape: a named async export returning hooks as
-top-level keys. See `templates/agents/opencode/ADAPTER.md`.
-
-Note: OpenCode natively reads `.claude/skills/` — the harness generator
-skill itself is already available to OpenCode without additional setup.
-
-#### Pi
-Generate if `AGENTS` includes Pi.
-Source directory: `templates/agents/pi/`. Read its `ADAPTER.md` before generating.
-
-Files:
-- `.pi/extensions/harness.ts` — native Pi lifecycle/tool hooks; names finished
-  plans that need a commit through the core `scripts/archive_plans.py --check`
-- `.pi/prompts/plan.md` — `/plan <task>` execution-plan creation
-- `.pi/prompts/sync-docs.md` — `/sync-docs` read-only drift audit
-
-Fill `PI_CHECKS_JSON` with an ordered array of formatter/linter argv specs
-for `LANGUAGE`, preferring existing repo commands. For Python use Ruff format
-then Ruff check; TypeScript Prettier then ESLint; Go gofmt then golangci-lint;
-Rust rustfmt then cargo clippy. Use separate argv strings and `{file}` for the
-absolute file path; no shell snippets or interpolated commands. See ADAPTER.md
-for the exact shape. Leave `[]` only if no tools exist, and report the gap.
-Fill `DANGEROUS_PATTERNS_TS` for `DEPLOY_TARGET` and `SECRET_PATTERNS_TS` for
-project conventions with regex literals, or empty strings. Add a Secrets
-section to `docs/conventions.md` so the guard's remediation anchor resolves.
-Fill `REPO_NAME` and `LAYER_MODEL_INLINE` in the prompt templates.
-
-The extension injects rules/plan into context at session start and refreshes
-before each run. `tool_call` blocks built-in write/edit via the shared plan
-gate and guards bash/powershell; `tool_result` appends check output to the
-model-visible result. `agent_before_settle` archives finished plans and adds a
-docs nudge without forcing a continuation. Keep the serialization, Pi mutation
-queue, bounded output, cancellation, timeouts, and fail-closed gate behavior.
-Do not replace Pi's system prompt or change `.pi/settings.json` unnecessarily.
-
-**Architecture coverage:** fill `PI_ARCH_CHECK_JSON` with the architecture
-command spec (same shape as a formatter spec). For Python use extensions
-`[".py"]`, command `"python3"`, args
-`["scripts/check_architecture.py", "{file}"]`. The core checker only parses
-Python imports. For non-Python repos, implement/configure the appropriate
-checker or use `null` and report missing boundary coverage. Unsupported source
-file types produce model-visible coverage warnings; never present a no-op
-scan as enforcement.
-
-Pi requires project trust before loading `.pi/extensions/` and `.pi/prompts/`.
-Have the user review generated code, trust the project, and run `/reload` (or
-restart Pi at the repo root). Automated print/RPC runs need saved trust or an
-explicit reviewed `--approve`. No compilation or Bun is required. Pin support
-to Pi 0.99.2+ (`@earendil-works/pi-coding-agent`); older package-name APIs need a
-separate compatibility adapter. Arbitrary shell/custom-tool edits can bypass
-these hooks, so keep lefthook/CI as backstops.
+- **Claude Code** — nothing; hooks load from `.claude/settings.json`.
+- **Codex** — trust the project and review the hooks with `/hooks`. Until
+  then Codex loads none of them and gives no warning.
+- **OpenCode** — nothing; the plugin loads from `.opencode/plugins/`.
+- **Pi** — review the extension, trust the project, run `/reload`. Pi 0.99.2+.
 
 ---
 
@@ -552,70 +406,55 @@ these hooks, so keep lefthook/CI as backstops.
 ```
 ## Harness Generated
 
-{{N}} files created.
+{{N}} files written (poise {{VERSION}}). Rules live in poise.json.
 
-Install pre-commit / post-merge hooks:
-  {{HOOK_INSTALL_CMD}}
+Install the commit hooks:
+  brew install lefthook   # or see https://lefthook.dev
+  lefthook install
 
-Run the architecture + style checks (expect violations — they're useful signal):
-  {{CHECK_ARCH_CMD}}
-  {{CHECK_STYLE_CMD}}
+Run the checks (expect violations in existing code — they are useful signal):
+  make check
 
-Check the knowledge bundle (docs/ is OKF v0.2):
-  make check-docs     # advisory; expect "conformant"
-  make docs-index     # after adding or renaming docs
+Try it:
+  - Start a fresh agent session: it opens with the POISE HARNESS BRIEF.
+  - Ask for a change across three source files with no plan: the third edit
+    is blocked with instructions to write the plan first.
+  - Break a rule in one file: the fix instruction appears right after the edit.
 
-Verify the session brief + plan gate:
-  - Start a fresh agent session — you should see the POISE HARNESS BRIEF
-    (rules + any active plan). If a plan is active, it lists remaining steps.
-  - Try editing a 3rd source file with no active plan — the gate blocks it
-    with a remediation pointing at docs/exec-plans/active/.
+Switches (environment variables, per session):
+  POISE_BRIEF=0        # no session brief
+  POISE_NUDGE_PLAN=0   # no plan reminder
+  POISE_NUDGE_DOCS=0   # no docs reminder
+  POISE_GATE=0         # no plan gate (edit-time and commit-time)
+  POISE_CHECKS=0       # no post-edit checks
+  POISE_GUARD=0        # no command guard
 
-Escape hatches (per session, env vars):
-  POISE_BRIEF=0        # silence the SessionStart brief
-  POISE_NUDGE_PLAN=0   # silence the plan nudge
-  POISE_NUDGE_DOCS=0   # silence the docs nudge
-  POISE_GATE=0         # disable the plan gate (edit-time + commit-time)
-  POISE_CHECKS=0       # skip post-write checks (Claude Code, OpenCode)
-
-Add gc-report ignore (make gc and lefthook both write dot-prefixed reports,
-which the OKF checker skips):
-  echo "docs/.gc-report-*.md" >> .gitignore
-
-Add union merges for the files most pull requests add a line to (the index is
-regenerated on every commit, so a union merge corrects itself):
-  echo "docs/exec-plans/log.md merge=union" >> .gitattributes
-  echo "docs/exec-plans/index.md merge=union" >> .gitattributes
+Change a rule: edit poise.json. No script needs touching.
+Update later: say "upgrade harness", or run poise.py upgrade.
 
 Commit the harness:
-  git add AGENTS.md docs/ scripts/ tests/ lefthook.yml Makefile .gitignore .gitattributes
-  # Also add the generated agent directories: .claude/, .codex/, .opencode/, .pi/.
+  git add poise.json poise.mk AGENTS.md docs/ scripts/ lefthook.yml Makefile .gitignore .gitattributes
+  # plus tests/ (Python) and the agent directories: .claude/ .codex/ .opencode/ .pi/ WORKFLOW.md CLAUDE.md
   git commit -m "chore: add agent harness"
 
-Garbage collection:
-  - Lefthook's post-merge hook runs `scripts/gc_static.py` automatically
-    on every merge and writes `docs/.gc-report-YYYYMMDD.md` (gitignored).
-  - Run `/sync-docs` in your agent for the judgment-required passes.
-  - `make gc` runs both.
-
 Known limitations:
-- docs/quality.md is empty — populate it with known debt
-- docs/product-specs/ is empty — add a spec before each new feature
-- docs/references/ is seeded but thin — flesh out per restricted package
-- The layer model was inferred — verify it matches how the team thinks about the code
-- Architecture and style violations will appear on first check run — this is expected
+- The layer model was inferred — check it matches how the team thinks about the code
+- docs/quality.md and docs/product-specs/ start empty
+- {{Boundaries are not checked for <language> files | No formatter or linter is configured in `checks`}}
+- The command guard and the plan gate are seat belts against slips, not a sandbox
 ```
 
 ---
 
 ## Notes for the generating agent
 
-- **Tailor the handoff to generated adapters.** For Pi, explain project trust,
-  `/reload`, `/plan <task>`, `/sync-docs`, and Pi 0.99.2+. Validate by editing
-  three distinct source files without a plan, seeing the third blocked, then
-  creating a plan and retrying. Validate that lint remediation reaches the
-  tool result and a finished plan moves without overwriting an existing file.
-  Report shell/custom-tool bypasses and any unavailable language checker.
+- **Never edit a managed file to change behaviour.** Rules go in `poise.json`.
+  A hand-edited managed file is skipped by `upgrade` and drifts from every
+  other repo; if a script is wrong, that is a poise bug to report.
+- **Tailor the handoff to generated adapters.** For Codex, explain project
+  trust and `/hooks`. For Pi, explain project trust, `/reload`, `/plan <task>`,
+  `/sync-docs`, and Pi 0.99.2+. Report any language the boundary linter cannot
+  read and any missing formatter or linter.
 
 - **AGENTS.md must stay under 100 lines.** If it's longer, move content to docs/.
 - **Remediation messages are the highest-value output.** A linter that says "violation"
@@ -628,7 +467,7 @@ Known limitations:
 - **One ADR per real decision.** Don't write ADRs for obvious things. Write them
   for decisions that will confuse a future agent.
 - **Naming and component rules are opt-in.** If the user has no convention to
-  enforce, leave `NAMING_RULES` / `COMPONENT_RULES` empty — the linter skips
+  enforce, leave `naming_rules` / `component_rules` empty — the linter skips
   the check rather than inventing rules.
 - **gc_static.py exits 0 by default.** Never gate merges on it; it's a report,
   not a check. The lefthook post-merge hook runs it for visibility, not enforcement.
@@ -639,8 +478,10 @@ Known limitations:
   in docs/, surfaced by pointer.
 - **The plan gate is the one deliberate gate.** Default posture is nudges, but
   plan-before-edit is enforced (`require_plan.py`, ON) because the advisory plan
-  nudge alone doesn't change behaviour. It only triggers past two source files
-  and exempts docs/, so small changes and writing the plan itself stay frictionless.
+  nudge alone doesn't change behaviour. It counts source files per task (each
+  prompt starts again), ignores tests and docs, and opens only for a plan that
+  is live: one with an open step that changed in the last `stale_days`. At
+  commit time it blocks agents and only warns people.
   Every gate/brief/nudge has an env escape hatch (`POISE_GATE`/`POISE_BRIEF`/`POISE_NUDGE_*`).
 - **docs/ is an OKF bundle.** Every doc carries frontmatter so agents and
   other tools can filter by `type`, show a one-line `description`, and judge
@@ -655,46 +496,51 @@ Known limitations:
 ## Phase U — Upgrade an existing harness
 
 Use when the repo already has `AGENTS.md` and `docs/exec-plans/` from an
-earlier poise version. The authored docs stay; only the machinery is refreshed
-and the docs are migrated to OKF.
+earlier poise version. The upgrade is one command, and running it twice
+changes nothing the second time.
 
-1. **Detect agents.** Infer `AGENTS` from the existing `.claude/`, `.codex/`,
-   `.opencode/`, `.pi/` directories. Confirm with the user.
-2. **Refresh scripts.** Copy every `templates/core/scripts/*.py.tmpl` into
-   `scripts/` (fill `{{REPO_NAME}}`). `check_architecture.py` and
-   `check_style.py` hold repo-specific rules: re-render them from the current
-   templates and carry the existing `LAYERS`, `CROSS_CUTTING`, package rules
-   and style settings over unchanged. Do the same for
-   `tests/test_architecture.py`, which now imports its rules from the linter.
-3. **Refresh adapters.** Regenerate the hook, command and prompt files for each
-   agent from `templates/agents/<agent>/`, keeping any repo-specific values
-   already filled in (checks, dangerous patterns). Delete files the current
-   templates no longer ship: `.pi/hooks/archive_plans.py`. Harnesses from
-   poise 1.1 or older need this step even if they look fine: their Claude Code
-   `post_write.sh` / `pre_bash.sh` read environment variables Claude Code does
-   not set and never fired, their `.codex/config.toml` used an undocumented
-   hook shape, and their `.opencode/opencode.json` has a `permissions` block
-   that stops OpenCode 1.x from starting (remove it).
-4. **Makefile.** Add the `check-docs`, `docs-index` and `migrate-docs` targets,
-   update the `plan` target, and change `make gc` to write
-   `docs/.gc-report-*.md`. Keep every other existing target. Replace
-   the `pre-commit` block of `lefthook.yml` with the template's ordered `jobs`,
-   keeping repo-specific commands, and add the two `merge=union` lines to
-   `.gitattributes`.
-5. **AGENTS.md.** Add the `docs/index.md` row to **Start here** and the OKF
-   note under **Plans**. Keep it under 100 lines.
-6. **Migrate docs.** Run `make migrate-docs` (dry run) and show the user the
-   diff summary and any `UNCLASSIFIED`/`SKIP` lines. Only after they confirm,
-   run `make migrate-docs APPLY=1`. The migration is idempotent, keeps bodies
+1. **Preview.** `python3 <skill>/scripts/poise.py upgrade --repo <repo> --dry-run`
+   and show the user the output.
+   - A harness from poise 1.x has no `poise.json`: the script reads the layers,
+     package rules and style settings out of the old `scripts/check_architecture.py`
+     and `scripts/check_style.py` and writes them to `poise.json`. Show the
+     user the rules it found and confirm they are complete.
+   - The agents are taken from the `.claude/`, `.codex/`, `.opencode/`, `.pi/`
+     directories present.
+2. **Fill the gaps in poise.json.** An adopted config has no `commands`,
+   `checks` or `guard` patterns beyond the language defaults. In a 1.x harness
+   these lived inside `.claude/hooks/post_write.sh`, `pre_bash.sh`, the Pi
+   extension and the OpenCode plugin: read the old files, copy the format and
+   lint commands into `checks` and any project guard patterns into `guard`,
+   then confirm with the user.
+3. **Upgrade.** `python3 <skill>/scripts/poise.py upgrade --repo <repo>`. It
+   rewrites the managed files, merges the agent settings, removes files poise
+   no longer ships, and leaves `AGENTS.md`, `docs/`, `Makefile` and
+   `lefthook.yml` alone. Read its `NOTE:` lines to the user:
+   - *Makefile defines its own harness targets* — replace the old
+     `check-arch` / `check-style` / `gc` / `plan` / `check-docs` / `docs-index` /
+     `migrate-docs` targets with `include poise.mk`.
+   - *lefthook.yml is yours and was kept* — replace its `pre-commit` block with
+     the one in `templates/core/lefthook.yml.tmpl`, keeping project commands.
+   - *`.opencode/opencode.json` has a `permissions` block* — OpenCode 1.x will
+     not start with it; remove it or rename it to `permission`.
+   - *edited by hand, left alone* — show the user the diff, move the change
+     into `poise.json` if it was a rule, then rerun with `--force`.
+4. **AGENTS.md.** It is the user's file and is not rewritten. Update its
+   rules sections to match `poise.json`, add the `docs/index.md` row to
+   **Start here** if missing, and the sentence that rules live in `poise.json`.
+   Keep it under 100 lines.
+5. **Migrate docs** (harnesses older than 1.1 only). Run
+   `python3 <skill>/scripts/migrate_okf.py --repo <repo>` (dry run) and show the
+   user the diff summary and any `UNCLASSIFIED` / `SKIP` lines. After they
+   confirm, add `--apply`. The migration is idempotent, keeps bodies
    byte-for-byte apart from the moved `**Status**`-style lines, renames
    `README.md` → `index.md` with `git mv`, and creates `docs/index.md` and
-   `docs/exec-plans/log.md`. Migrated docs are marked
-   `generated.by: process:poise-migrate` with no `verified` entry.
-7. **Classify leftovers.** For each `UNCLASSIFIED` file, ask the user for a
-   `type` (or suggest one) and add frontmatter by hand.
-   Then add `tags` to every migrated doc, chosen from its content as described
-   under **Tags** at the top of this file. The migration does not set them.
-8. **Verify.** `make check-docs` must report `conformant`. Then `make gc`.
-9. **Handoff.** List what changed (scripts, adapters, docs migrated, files
-   deleted) and suggest `git add -A docs scripts && git commit -m "chore:
-   upgrade poise harness; migrate docs to OKF"`.
+   `docs/exec-plans/log.md`. Then give each `UNCLASSIFIED` file a `type`, and
+   add `tags` to every migrated doc as described under **Tags**.
+6. **Verify.** `poise.py doctor --repo <repo>`, then `make check-docs` and
+   `make gc`.
+7. **Handoff.** List what changed (files written, removed, merged, rules
+   adopted), what the user must still do (Codex `/hooks`, Pi `/reload`,
+   `lefthook install`), and suggest
+   `git add -A && git commit -m "chore: upgrade agent harness to poise <version>"`.

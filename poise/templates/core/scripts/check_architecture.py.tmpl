@@ -2,79 +2,45 @@
 """
 Architecture boundary linter for {{REPO_NAME}}.
 
-Layer model:
-{{LAYER_MODEL_COMMENT}}
-  (a layer may import from any layer to its left, never from one to its right)
+The rules are data, in poise.json:
+  layers               ordered list; a layer may import from any layer before
+                       it, never from one after it
+  cross_cutting        modules any layer may import
+  restricted_packages  packages allowed in named layers only
+  forbidden_packages   packages allowed nowhere
 
-Cross-cutting (importable from any layer): {{CROSS_CUTTING_LIST}}
+It reads Python, TypeScript / JavaScript, Go and Rust (see _source.py). For any
+other language it checks nothing and says so, instead of reporting a pass.
 
-Every violation prints a REMEDIATION instruction designed to be read
-by both humans and coding agents. The agent can self-correct in the
-same context window turn without consulting a human.
+Every violation prints a REMEDIATION instruction written for both people and
+coding agents, so the agent can correct itself in the same turn.
 
 Usage:
-    python scripts/check_architecture.py              # check all files
-    python scripts/check_architecture.py path/to/file.py
+    python3 scripts/check_architecture.py              # check the whole repo
+    python3 scripts/check_architecture.py path/to/file
 """
 
-import ast
+from __future__ import annotations
+
 import sys
 from pathlib import Path
 
-LAYERS: list[str] = [
-    {{LAYERS_LIST}}
-    # e.g. "schemas", "db", "storage", "pipeline", "services", "api"
-]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _config  # noqa: E402
+import _source  # noqa: E402
 
-CROSS_CUTTING: set[str] = {
-    {{CROSS_CUTTING_SET}}
-    # e.g. "core", "utils", "config"
-}
-CROSS_CUTTING = set(CROSS_CUTTING)  # with no entries the literal above is a dict
-
-# Packages that must never appear anywhere in this repo. Keys are dotted
-# package names; a key also covers its submodules ("google.cloud.storage").
-# Format: "package": "reason and what to use instead. See docs/decisions/NNN."
-FORBIDDEN_PACKAGES: dict[str, str] = {
-    {{FORBIDDEN_PACKAGES_DICT}}
-}
-
-# Packages restricted to specific layers.
-RESTRICTED_PACKAGES: dict[str, dict] = {
-    {{RESTRICTED_PACKAGES_DICT}}
-    # Format:
-    # "package": {
-    #     "allowed_layers": {"layer"},
-    #     "remediation": (
-    #         "package must only be imported inside layer/. "
-    #         "Call a function from layer/module.py instead. "
-    #         "See docs/conventions.md#section."
-    #     ),
-    # },
-}
-
-SKIP_DIRS: set[str] = {
-    ".venv", "__pycache__", ".git", "tests", "scripts", "migrations",
-    "node_modules", "dist", "build", ".worktrees",
-}
-
-REPO_ROOT = Path(__file__).resolve().parent.parent
-
-
-def _rel(filepath: Path) -> Path:
-    """Repo-relative path, so a parent directory named like a layer is ignored."""
-    try:
-        return filepath.resolve().relative_to(REPO_ROOT)
-    except (OSError, ValueError):
-        return filepath
+CONFIG = _config.load()
+REPO_ROOT = _source.REPO_ROOT
+LAYERS: list[str] = list(CONFIG["layers"])
+CROSS_CUTTING: set[str] = set(CONFIG["cross_cutting"])
+MODULES = set(LAYERS) | CROSS_CUTTING
+FORBIDDEN: dict[str, dict] = {rule["package"]: rule for rule in CONFIG["forbidden_packages"]}
+RESTRICTED: dict[str, dict] = {rule["package"]: rule for rule in CONFIG["restricted_packages"]}
 
 
 def layer_of(filepath: Path) -> str | None:
     """The outermost layer directory the file sits in, or None."""
-    for part in _rel(filepath).parts:
-        if part in LAYERS:
-            return part
-    return None
+    return next((part for part in _source.rel(filepath).parts if part in LAYERS), None)
 
 
 def package_roots() -> set[str]:
@@ -85,134 +51,101 @@ def package_roots() -> set[str]:
     roots = {"src"}
     for base in (REPO_ROOT, REPO_ROOT / "src"):
         try:
-            children = [c for c in base.iterdir() if c.is_dir() and c.name not in SKIP_DIRS]
+            children = [c for c in base.iterdir() if c.is_dir() and c.name not in _source.SKIP_DIRS]
         except OSError:
             continue
-        for child in children:
-            if any((child / name).is_dir() for name in [*LAYERS, *CROSS_CUTTING]):
-                roots.add(child.name)
-    return roots - set(LAYERS) - CROSS_CUTTING
+        roots |= {c.name for c in children if any((c / name).is_dir() for name in MODULES)}
+    return roots - MODULES
 
 
 PACKAGE_ROOTS: set[str] = package_roots()
 
 
-def collect_imports(filepath: Path) -> list[tuple[str, int, int]]:
-    """(dotted name, line, relative level) for every import in the file.
-
-    `from google.cloud import storage` yields `google.cloud.storage`, so a rule
-    keyed on the full dotted package matches either spelling.
-    """
-    try:
-        tree = ast.parse(filepath.read_text(errors="ignore"))
-    except (OSError, SyntaxError, ValueError):
-        return []
-    imports: list[tuple[str, int, int]] = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                imports.append((alias.name, node.lineno, 0))
-        elif isinstance(node, ast.ImportFrom):
-            for alias in node.names:
-                dotted = ".".join(p for p in (node.module, alias.name) if p and p != "*")
-                if dotted:
-                    imports.append((dotted, node.lineno, node.level))
-    return imports
+def imported_module(imp: _source.Import) -> str | None:
+    """The layer or cross-cutting module an import refers to; None if external."""
+    if imp.path is not None:  # points into the repo: the first module on its path
+        return next((part for part in imp.path if part in MODULES), None)
+    parts = imp.name.split(imp.sep)
+    while parts and parts[0] in PACKAGE_ROOTS:
+        parts = parts[1:]
+    return parts[0] if parts and parts[0] in MODULES else None
 
 
-def package_rule(dotted: str, rules: dict) -> str | None:
-    """The longest key of `rules` that is `dotted` or one of its parent packages."""
-    parts = dotted.split(".")
+def package_rule(imp: _source.Import, rules: dict) -> str | None:
+    """The longest rule key that is the imported package or one of its parents."""
+    if not imp.name:
+        return None
+    parts = imp.name.split(imp.sep)
     for end in range(len(parts), 0, -1):
-        key = ".".join(parts[:end])
+        key = imp.sep.join(parts[:end])
         if key in rules:
             return key
     return None
-
-
-def imported_module(dotted: str, level: int, filepath: Path) -> str | None:
-    """The layer or cross-cutting module an import refers to, or None if external."""
-    parts = dotted.split(".")
-    if level:  # relative: resolve against the importing file's package
-        base = _rel(filepath).parent
-        for _ in range(level - 1):
-            base = base.parent
-        parts = [*base.parts, *parts]
-    while parts and parts[0] in PACKAGE_ROOTS:
-        parts = parts[1:]
-    if level:
-        return next((p for p in parts if p in LAYERS or p in CROSS_CUTTING), None)
-    return parts[0] if parts and (parts[0] in LAYERS or parts[0] in CROSS_CUTTING) else None
 
 
 def check_file(filepath: Path) -> list[str]:
     violations: list[str] = []
     seen: set[tuple[int, str]] = set()
     file_layer = layer_of(filepath)
-    shown = _rel(filepath)
+    shown = _source.rel(filepath)
 
-    for dotted, lineno, level in collect_imports(filepath):
+    def report(line: int, key: str, *lines: str) -> None:
+        if (line, key) not in seen:
+            seen.add((line, key))
+            violations.append(f"BOUNDARY VIOLATION {shown}:{line}\n" + "".join(f"  {text}\n" for text in lines))
 
-        # Forbidden packages
-        forbidden = None if level else package_rule(dotted, FORBIDDEN_PACKAGES)
+    for imp in _source.imports(filepath):
+        forbidden = package_rule(imp, FORBIDDEN)
         if forbidden:
-            if (lineno, forbidden) not in seen:
-                seen.add((lineno, forbidden))
-                violations.append(
-                    f"BOUNDARY VIOLATION {shown}:{lineno}\n"
-                    f"  Forbidden import: '{forbidden}'\n"
-                    f"  REMEDIATION: {FORBIDDEN_PACKAGES[forbidden]}\n"
-                )
+            report(imp.line, forbidden, f"Forbidden import: '{forbidden}'",
+                   f"REMEDIATION: {FORBIDDEN[forbidden]['remediation']}")
             continue
 
-        # Restricted packages
-        restricted = None if level else package_rule(dotted, RESTRICTED_PACKAGES)
+        restricted = package_rule(imp, RESTRICTED)
         if restricted:
-            rule = RESTRICTED_PACKAGES[restricted]
-            if file_layer not in rule["allowed_layers"] and (lineno, restricted) not in seen:
-                seen.add((lineno, restricted))
-                violations.append(
-                    f"BOUNDARY VIOLATION {shown}:{lineno}\n"
-                    f"  '{restricted}' used in layer '{file_layer}', "
-                    f"only allowed in: {sorted(rule['allowed_layers'])}\n"
-                    f"  REMEDIATION: {rule['remediation']}\n"
-                )
+            allowed = sorted(RESTRICTED[restricted]["allowed_layers"])
+            if file_layer not in allowed:
+                report(imp.line, restricted,
+                       f"'{restricted}' used in layer '{file_layer}', only allowed in: {allowed}",
+                       f"REMEDIATION: {RESTRICTED[restricted]['remediation']}")
             continue
 
-        # Layer boundary: a layer may import from any layer before it, never after.
-        module = imported_module(dotted, level, filepath)
+        # Layer order: a layer may import from any layer before it, never after.
+        module = imported_module(imp)
         if module is None or module in CROSS_CUTTING or file_layer is None:
             continue
-
-        imported_idx = LAYERS.index(module)
-        file_idx = LAYERS.index(file_layer)
-
-        if imported_idx > file_idx and (lineno, module) not in seen:
-            seen.add((lineno, module))
-            allowed = LAYERS[:file_idx] + sorted(CROSS_CUTTING)
-            violations.append(
-                f"BOUNDARY VIOLATION {shown}:{lineno}\n"
-                f"  '{file_layer}/' imports from '{module}/', a later layer.\n"
-                f"  Layer order: {' → '.join(LAYERS)}\n"
-                f"  '{file_layer}/' may only import from: {allowed}\n"
-                f"  REMEDIATION: Move the behaviour '{file_layer}/' needs into a "
-                f"function in an earlier layer and import it from there, or pass "
-                f"it in from '{module}/' as an argument. "
-                f"See docs/architecture.md#layer-model.\n"
-            )
-
+        if LAYERS.index(module) > LAYERS.index(file_layer):
+            allowed = LAYERS[:LAYERS.index(file_layer)] + sorted(CROSS_CUTTING)
+            report(imp.line, module,
+                   f"'{file_layer}/' imports from '{module}/', a later layer.",
+                   f"Layer order: {' → '.join(LAYERS)}",
+                   f"'{file_layer}/' may only import from: {allowed}",
+                   f"REMEDIATION: Move the behaviour '{file_layer}/' needs into a function in an "
+                   f"earlier layer and import it from there, or pass it in from '{module}/' as an "
+                   "argument. See docs/architecture.md#layer-model.")
     return violations
 
 
 def is_checked(filepath: Path) -> bool:
-    return filepath.suffix == ".py" and not any(part in SKIP_DIRS for part in _rel(filepath).parts)
+    return _source.is_checked(filepath, _source.IMPORT_EXTENSIONS)
+
+
+def source_files() -> list[Path]:
+    return _source.walk(_source.IMPORT_EXTENSIONS)
+
+
+def unread_extensions() -> list[str]:
+    """Source extensions this repo uses that the linter cannot read."""
+    declared = set(CONFIG["style"]["source_extensions"])
+    return sorted(declared - _source.IMPORT_EXTENSIONS)
 
 
 def main() -> int:
-    if len(sys.argv) > 1:
-        files = [Path(f) for f in sys.argv[1:] if is_checked(Path(f))]
-    else:
-        files = [f for f in REPO_ROOT.rglob("*.py") if is_checked(f)]
+    if _config.problem():
+        print(_config.problem())
+        return 1
+    named = [Path(arg) for arg in sys.argv[1:]]
+    files = [f for f in named if is_checked(f)] if named else source_files()
 
     all_violations: list[str] = []
     for f in sorted(files):
@@ -228,11 +161,16 @@ def main() -> int:
         print(
             "\nEach violation includes a REMEDIATION instruction.\n"
             "Fix the import. Do not add exceptions to this linter.\n"
-            "If a rule is wrong, open a discussion in docs/decisions/."
+            "If a rule is wrong, change it in poise.json and record why in docs/decisions/."
         )
         return 1
 
     print(f"✓ Architecture check passed ({len(files)} files).")
+    unread = unread_extensions() if not named else sorted(
+        {f.suffix for f in named if f.suffix in _source.SOURCE_EXTENSIONS} - _source.IMPORT_EXTENSIONS)
+    if unread:
+        print(f"NOTE: boundaries are NOT checked for {', '.join(unread)} files: "
+              "this linter reads Python, TypeScript/JavaScript, Go and Rust.")
     return 0
 
 

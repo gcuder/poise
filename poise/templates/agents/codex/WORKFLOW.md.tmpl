@@ -35,9 +35,9 @@ requires an architectural decision:
 
 Simple tasks (single file, one session): work directly, no plan needed.
 
-This is enforced: `scripts/require_plan.py` (lefthook pre-commit, on by default)
-blocks commits that change more than two source files without an active plan.
-Disable with `POISE_GATE=0`.
+This is enforced: `scripts/require_plan.py` blocks the third source file you
+edit in one task without a live plan, and blocks an agent's commit that
+changes more than two. Tests and docs do not count. Disable with `POISE_GATE=0`.
 
 ## Implementation
 

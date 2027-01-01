@@ -1,0 +1,39 @@
+# poise.mk — harness targets for {{REPO_NAME}}.
+# Managed by poise: `poise.py upgrade` rewrites this file. Put your own targets
+# in the Makefile, which includes this one. Rules live in poise.json.
+
+.PHONY: check-arch check-style check gc plan check-docs docs-index
+
+# Boundary linter — every violation includes a remediation instruction
+check-arch:
+	python3 scripts/check_architecture.py{{STRUCTURAL_TEST_LINE}}
+
+# Style linter (file size, logging, naming, components)
+check-style:
+	python3 scripts/check_style.py{{STRUCTURAL_STYLE_TEST_LINE}}
+
+# Full mechanical check — boundaries + style. CI should target this.
+check: check-arch check-style
+
+# Doc-gardening sweep. Read-only and always exits 0; then run /sync-docs in
+# your agent for the parts that need judgment.
+gc:
+	python3 scripts/gc_static.py | tee docs/.gc-report-$$(date +%Y%m%d).md
+
+# Create a new execution plan: make plan name=<slug>
+plan:
+ifndef name
+	$(error Usage: make plan name=<slug>)
+endif
+	@sed -e "s|<Title>|$(name)|g" -e "s|<timestamp>|$$(date -u +%Y-%m-%dT%H:%M:%SZ)|" \
+	     -e "s|<you>|$$(git config user.email || echo unknown)|" \
+	     docs/exec-plans/template.md > docs/exec-plans/active/$(name).md
+	@echo "Plan created: docs/exec-plans/active/$(name).md"
+
+# Check docs/ (frontmatter, index listings, stale pages). Advisory.
+check-docs:
+	python3 scripts/check_okf.py
+
+# Regenerate the index.md listings
+docs-index:
+	python3 scripts/check_okf.py --write-index

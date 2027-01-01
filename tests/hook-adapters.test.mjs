@@ -5,17 +5,11 @@ import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
-import { repo, render, coreScripts, opencodeValues } from './fixtures.mjs';
+import { repo, render, generate, configure } from './fixtures.mjs';
 
 // Claude Code, Codex and OpenCode adapters, rendered and driven with the input
 // each agent really sends. No model, no credentials.
 const agents = join(repo, 'poise/templates/agents');
-const PY_ARCH = 'if [ "$EXT" = "py" ]; then\n  OUT=$(python3 scripts/check_architecture.py "$FILE" 2>&1) || say "$OUT"\nfi';
-const shellValues = {
-  REPO_NAME: 'fixture', FORMAT_BLOCK: '', LINT_BLOCK: '', ARCH_CHECK_BLOCK: PY_ARCH,
-  DEPLOY_TARGET_DANGEROUS_PATTERNS: '', PROJECT_SECRET_ENV_VARS: '', EXTRA_BLOCKS: '',
-};
-
 async function workspace(t) {
   // Space and apostrophe in the path: hooks must quote what they pass on.
   const root = await realpath(await mkdtemp(join(tmpdir(), "poise hooks '")));
@@ -26,12 +20,7 @@ async function workspace(t) {
     await mkdir(dirname(join(root, path)), { recursive: true });
     await writeFile(join(root, path), content);
   };
-  await coreScripts(put);
-  for (const [agent, dir] of [['claude-code', '.claude/hooks'], ['codex', '.codex/hooks']]) {
-    for (const name of await readdir(join(agents, agent, dir))) {
-      await put(`${dir}/${name.replace(/\.tmpl$/, '')}`, await render(join(agents, agent, dir, name), shellValues));
-    }
-  }
+  await generate(root, { agents: ['claude-code', 'codex'] });
   const git = (...args) => spawnSync('git', args, { cwd: root, encoding: 'utf8' });
   git('init', '-q');
   git('config', 'user.email', 'dev@example.com');
@@ -42,11 +31,20 @@ async function workspace(t) {
     cwd: elsewhere, encoding: 'utf8', input: JSON.stringify(payload),
     env: { ...process.env, CLAUDE_PROJECT_DIR: root, TMPDIR: temp, HOME: temp, ...env },
   });
-  return { root, put, git, hook, temp };
+  // Codex runs hooks in the session's directory and sets no project variable.
+  const codex = (name, payload = {}, env = {}) => spawnSync('bash', [join(root, '.codex/hooks', name)], {
+    cwd: root, encoding: 'utf8', input: JSON.stringify({ cwd: root, ...payload }),
+    env: { ...process.env, CLAUDE_PROJECT_DIR: '', TMPDIR: temp, HOME: temp, ...env },
+  });
+  return { root, put, git, hook, codex, temp };
 }
 
 test('Claude Code: every registered hook exists and is located through CLAUDE_PROJECT_DIR', async () => {
   const settings = JSON.parse(await render(join(agents, 'claude-code/.claude/settings.json.tmpl')));
+  // Adapters hold no project settings: rules live in poise.json, logic in scripts/.
+  for (const name of ['post_write.sh.tmpl', 'pre_bash.sh.tmpl']) {
+    assert.deepEqual((await readFile(join(agents, 'claude-code/.claude/hooks', name), 'utf8')).match(/\{\{[A-Z_]+\}\}/g), ['{{REPO_NAME}}'], name);
+  }
   const commands = Object.values(settings.hooks).flat().flatMap((group) => group.hooks.map((h) => h.command));
   assert.equal(commands.length, 8);
   for (const command of commands) {
@@ -166,23 +164,97 @@ test('Claude Code and Codex: the docs reminder is sent once per session, in the 
 
 test('Codex: hooks use the documented event → group → handler shape and find the repo themselves', async (t) => {
   const w = await workspace(t);
-  const config = await render(join(agents, 'codex/.codex/config.toml.tmpl'), shellValues);
+  const config = await readFile(join(w.root, '.codex/config.toml'), 'utf8');
   for (const [event, script] of [['SessionStart', 'session_start'], ['UserPromptSubmit', 'user_prompt_submit'], ['Stop', 'stop_nudge']]) {
     assert.match(config, new RegExp(
       `\\[\\[hooks\\.${event}\\]\\]\\n\\n\\[\\[hooks\\.${event}\\.hooks\\]\\]\\ntype = "command"\\ncommand = 'bash "\\$\\(git rev-parse --show-toplevel\\)/\\.codex/hooks/${script}\\.sh"'`));
   }
+  // Edit-time hooks: a command guard on Bash, the plan gate and the checks on apply_patch.
+  for (const [event, matcher, script] of [['PreToolUse', '^Bash$', 'pre_bash'], ['PreToolUse', '^(apply_patch|Edit|Write)$', 'pre_edit'], ['PostToolUse', '^(apply_patch|Edit|Write)$', 'post_edit']]) {
+    assert.ok(config.includes(`[[hooks.${event}]]\nmatcher = "${matcher}"\n\n[[hooks.${event}.hooks]]\ntype = "command"\ncommand = 'bash "$(git rev-parse --show-toplevel)/.codex/hooks/${script}.sh"'`), script);
+  }
   // A handler directly under the event table is not a documented form.
   assert.doesNotMatch(config, /^\[\[hooks\.[A-Za-z]+\]\]\n(?:type|command) =/m);
   const brief = w.hook('.codex/hooks/session_start.sh', { source: 'startup' }, { CLAUDE_PROJECT_DIR: '' });
+  assert.equal(brief.stderr, '');
   assert.match(brief.stdout, /^POISE HARNESS BRIEF/);
   assert.match(brief.stdout, /Non-negotiable rules:\n- Respect the layer model/);
   const nudge = w.hook('.codex/hooks/user_prompt_submit.sh', { prompt: 'Refactor the auth module across every module and migrate the session store to redis' }, { CLAUDE_PROJECT_DIR: '' });
   assert.match(nudge.stdout, /POISE: this task looks multi-step\./);
 });
 
+test('Codex: the command guard blocks a slip on Bash and leaves a patch alone', async (t) => {
+  const w = await workspace(t);
+  const bad = w.codex('pre_bash.sh', { tool_name: 'Bash', tool_input: { command: 'rm -rf ~' } });
+  assert.equal(bad.status, 2);
+  assert.match(bad.stderr, /^BLOCKED: dangerous command pattern\.\nREMEDIATION: /);
+  assert.equal(w.codex('pre_bash.sh', { tool_name: 'Bash', tool_input: { command: 'git status' } }).status, 0);
+  // apply_patch puts the patch in the same field; SQL in a migration is not a command.
+  const patch = '*** Begin Patch\n*** Add File: migrations/001.sql\n+DROP TABLE old_users;\n*** End Patch\n';
+  assert.equal(w.codex('pre_bash.sh', { tool_name: 'apply_patch', tool_input: { command: patch } }).status, 0);
+  assert.equal(w.codex('pre_bash.sh', { tool_input: { command: 'rm -rf ~' } }, { POISE_GUARD: '0' }).status, 0);
+});
+
+test('Codex: the plan gate reads the files from the patch headers, relative to the session directory', async (t) => {
+  const w = await workspace(t);
+  const patch = (...files) => '*** Begin Patch\n' + files.map((f) => `*** Update File: ${f}\n@@\n-a\n+b\n`).join('') + '*** End Patch\n';
+  const edit = (files, payload = {}, env) => w.codex('pre_edit.sh', { session_id: 'cx', tool_name: 'apply_patch', tool_input: { command: patch(...files) }, ...payload }, env);
+  assert.equal(edit(['app/db/a.py', 'tests/test_a.py', 'docs/notes.md']).status, 0);
+  assert.equal(edit(['app/db/b.py']).status, 0);
+  const third = edit(['app/api/c.py']);
+  assert.equal(third.status, 2, third.stderr);
+  assert.match(third.stderr, /POISE PLAN GATE: .*\nCreate docs\/exec-plans\/active\/<slug>\.md FIRST/);
+  // One patch that touches three source files is stopped on its own.
+  assert.equal(edit(['app/x/one.go', 'app/x/two.go', 'app/x/three.go'], { session_id: 'big' }).status, 2);
+  // Paths are relative to the session's cwd, which may be a subdirectory.
+  assert.equal(edit(['c.py'], { cwd: join(w.root, 'app/api') }).status, 2);
+  assert.equal(edit(['app/api/c.py'], {}, { POISE_GATE: '0' }).status, 0);
+  await w.put('docs/exec-plans/active/plan.md', '# Plan\n\n- [ ] step\n');
+  assert.equal(edit(['app/api/c.py']).status, 0);
+});
+
+test('Codex: post-edit findings for every patched file go to stderr with exit 2', async (t) => {
+  const w = await workspace(t);
+  await w.put('app/db/models.py', 'from app.api import routes\n');
+  await w.put('app/services/users.py', 'print("debug")\n');
+  await w.put('app/api/routes.py', 'from app.db import models\n');
+  const command = '*** Begin Patch\n*** Update File: app/db/models.py\n@@\n*** Add File: app/services/users.py\n+x\n*** Update File: app/api/routes.py\n@@\n*** Delete File: app/gone.py\n*** End Patch\n';
+  const result = w.codex('post_edit.sh', { tool_name: 'apply_patch', tool_input: { command }, tool_response: {} });
+  assert.equal(result.status, 2, result.stderr);
+  assert.equal(result.stdout, '');
+  assert.match(result.stderr, /POISE POST-WRITE CHECKS — app\/db\/models\.py\n\nBOUNDARY VIOLATION app\/db\/models\.py:1/);
+  assert.match(result.stderr, /POISE POST-WRITE CHECKS — app\/services\/users\.py\n\nSTYLE VIOLATION app\/services\/users\.py:1/);
+  assert.doesNotMatch(result.stderr, /routes\.py|gone\.py/);
+  const clean = w.codex('post_edit.sh', { tool_input: { command: '*** Begin Patch\n*** Update File: app/api/routes.py\n@@\n*** End Patch\n' } });
+  assert.deepEqual([clean.status, clean.stderr], [0, '']);
+  assert.equal(w.codex('post_edit.sh', { tool_input: { command } }, { POISE_CHECKS: '0' }).status, 0);
+});
+
+test('every agent runs the configured format and lint commands through the same runner', async (t) => {
+  const w = await workspace(t);
+  await w.put('tools/fmt.py', 'import pathlib, sys\np = pathlib.Path(sys.argv[1])\np.write_text(p.read_text() + "# formatted\\n")\n');
+  await w.put('tools/lint.py', 'import pathlib, sys\nassert pathlib.Path(sys.argv[1]).read_text().endswith("# formatted\\n")\nprint("REMEDIATION: fake lint issue")\nsys.exit(1)\n');
+  await configure(w.root, (c) => { c.checks = [
+    { extensions: ['.py'], command: 'python3', args: ['tools/fmt.py', '{file}'] },
+    { extensions: ['.py'], command: 'python3', args: ['tools/lint.py', '{file}'] },
+    { extensions: ['.py'], command: 'poise-missing-tool-fixture', args: ['{file}'] },
+    { extensions: ['.ts'], command: 'python3', args: ['-c', 'raise SystemExit("never runs for .py")'] },
+  ]; });
+  const file = join(w.root, "app/services/it's a file.py");
+  await w.put("app/services/it's a file.py", 'x = 1\n');
+  const claude = w.hook('.claude/hooks/post_write.sh', { tool_input: { file_path: file } });
+  assert.equal(claude.status, 2);
+  assert.match(claude.stderr, /python3 tools\/lint\.py \{file\} \(exit 1\):\nREMEDIATION: fake lint issue/);
+  assert.match(claude.stderr, /POISE: cannot run poise-missing-tool-fixture: it is not installed\.\n  REMEDIATION: /);
+  assert.doesNotMatch(claude.stderr, /never runs/);
+  assert.match(await readFile(file, 'utf8'), /^x = 1\n# formatted\n$/);
+  const codex = w.codex('post_edit.sh', { tool_input: { command: "*** Begin Patch\n*** Update File: app/services/it's a file.py\n@@\n*** End Patch\n" } });
+  assert.match(codex.stderr, /fake lint issue/);
+});
+
 // ── OpenCode ────────────────────────────────────────────────────────────────
 
-async function opencode(t, values = {}) {
+async function opencode(t, config = {}) {
   // Inside the repo so the type-only import resolves like in a real project.
   const root = await realpath(await mkdtemp(join(repo, ".pi-test-opencode '")));
   const temp = await realpath(await mkdtemp(join(tmpdir(), 'poise-state-')));
@@ -191,8 +263,7 @@ async function opencode(t, values = {}) {
     await mkdir(dirname(join(root, path)), { recursive: true });
     await writeFile(join(root, path), content);
   };
-  await coreScripts(put);
-  await put('.opencode/plugins/harness.ts', await render(join(agents, 'opencode/.opencode/plugins/harness.ts.tmpl'), { ...opencodeValues, ...values }));
+  await generate(root, { agents: ['opencode'], ...config });
   const previous = process.env.TMPDIR;
   process.env.TMPDIR = temp; // plan-gate state stays out of the real temp dir
   t.after(() => { if (previous === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = previous; });
@@ -209,8 +280,11 @@ async function opencode(t, values = {}) {
 test('OpenCode: the plugin is a named export returning top-level hooks, and the config is valid for V1 and V2', async (t) => {
   const f = await opencode(t);
   assert.deepEqual(Object.keys(f.module), ['PoiseHarness']);
-  assert.deepEqual(Object.keys(f.hooks).sort(), ['chat.message', 'event', 'experimental.chat.system.transform', 'tool.execute.after', 'tool.execute.before']);
+  assert.deepEqual(Object.keys(f.hooks).sort(), ['chat.message', 'event', 'experimental.chat.system.transform', 'shell.env', 'tool.execute.after', 'tool.execute.before']);
   const config = JSON.parse(await readFile(join(agents, 'opencode/.opencode/opencode.json.tmpl'), 'utf8'));
+  const env = { env: {} };
+  await f.hooks['shell.env']({ cwd: f.root }, env);
+  assert.deepEqual(env.env, { POISE_AGENT: 'opencode' });
   // `permissions` as an object is rejected by OpenCode 1.x and is not the V2 form either.
   assert.deepEqual(Object.keys(config), ['$schema', 'instructions']);
 });
@@ -234,6 +308,8 @@ test('OpenCode: the gate blocks the third source file, including files named in 
   await before('write', { filePath: 'docs/exec-plans/notes.md' });
   await before('write', { filePath: '/etc/outside.py' });
   await assert.rejects(before('write', { filePath: 'app/api/c.py' }), /POISE PLAN GATE/);
+  // The gate's message is delivered as written, with no generic "failed" line added.
+  await assert.rejects(before('write', { filePath: 'app/api/c.py' }), (error) => !/Plan gate failed/.test(error.message));
   const patchText = '*** Begin Patch\n*** Update File: app/db/a.py\n@@\n*** Add File: app/api/d.py\n+x\n*** Add File: app/api/e.py\n+y\n*** End Patch\n';
   await assert.rejects(before('apply_patch', { patchText }, 'patch'), /POISE PLAN GATE/);
   await f.put('docs/exec-plans/active/plan.md', '# Plan\n\n- [ ] step\n');
@@ -245,7 +321,7 @@ test('OpenCode: bash guard throws for slips only and does not echo the command',
   const f = await opencode(t);
   const bash = (command) => f.hooks['tool.execute.before']({ tool: 'bash', sessionID: 's', callID: 'c' }, { args: { command } });
   for (const command of ['rm -rf /', 'rm -fr /*', 'rm -rf ~', 'rm -rf *', 'DROP TABLE users', 'cat .env', 'echo $OPENAI_API_KEY']) {
-    await assert.rejects(bash(command), /^Error: BLOCKED: .* REMEDIATION: /, command);
+    await assert.rejects(bash(command), /^Error: BLOCKED: .*\nREMEDIATION: /, command);
   }
   for (const command of ['git status', 'rm -rf build/', 'rm -rf /tmp/scratch/out', 'cat .env.example', 'echo "password reset done"']) {
     assert.equal(await bash(command), undefined, command);
@@ -262,15 +338,18 @@ test('OpenCode: post-write findings are appended to the tool result; clean files
   };
   await f.put('app/db/models.py', 'from app.api import routes\nprint("debug")\n');
   const bad = await after(join(f.root, 'app/db/models.py'));
-  assert.match(bad, /^Wrote file successfully\.\n\nPOISE POST-WRITE CHECKS:\n/);
+  assert.match(bad, /^Wrote file successfully\.\n\nPOISE POST-WRITE CHECKS — app\/db\/models\.py\n/);
   assert.match(bad, /BOUNDARY VIOLATION app\/db\/models\.py:1/);
   assert.match(bad, /Banned logging call: print\(\)/);
   await f.put('app/api/routes.py', 'from app.db import models\n');
   assert.equal(await after('app/api/routes.py'), 'Wrote file successfully.');
   await f.put('docs/notes.py', 'print("in docs")\n');
   assert.equal(await after('docs/notes.py'), 'Wrote file successfully.');
-  await f.put('web/view.ts', 'export const x = 1;\n');
-  assert.match(await after('web/view.ts'), /architecture boundaries are NOT checked for this file type/);
+  await f.put('web/db/view.ts', 'import { route } from "../api/routes";\n');
+  assert.match(await after('web/db/view.ts'), /BOUNDARY VIOLATION web\/db\/view\.ts:1\n  'db\/' imports from 'api\/'/);
+  const patched = { title: 'Patch', output: 'Done.', metadata: {} };
+  await f.hooks['tool.execute.after']({ tool: 'apply_patch', sessionID: 's', callID: 'c', args: { patchText: '*** Begin Patch\n*** Update File: app/db/models.py\n@@\n*** End Patch\n' } }, patched);
+  assert.match(patched.output, /^Done\.\n\nPOISE POST-WRITE CHECKS — app\/db\/models\.py\n/);
 });
 
 test('OpenCode: a finished plan is named once on the next request after the session goes idle', async (t) => {

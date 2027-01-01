@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# .codex/hooks/pre_bash.sh — {{REPO_NAME}}
+#
+# Codex PreToolUse hook on Bash. Forwards the JSON envelope (stdin,
+# `tool_input.command`) to the shared command guard. Exit 2 blocks the command
+# and Codex shows the guard's stderr to the model as the reason.
+#
+# A seat belt against slips, not a sandbox. Disable with POISE_GUARD=0.
+
+set -uo pipefail
+
+command -v python3 >/dev/null 2>&1 || exit 0
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+[ -f "$ROOT/scripts/guard_command.py" ] || exit 0  # a missing guard must not block every command
+python3 "$ROOT/scripts/guard_command.py"

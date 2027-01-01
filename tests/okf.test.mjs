@@ -8,7 +8,9 @@ import { repo, render } from './fixtures.mjs';
 
 // Real Python scripts against rendered templates in a throwaway git repo.
 const core = join(repo, 'poise/templates/core');
-const SCRIPTS = ['_okf.py', '_plans.py', 'check_okf.py', 'archive_plans.py', 'capture_plan.py', 'migrate_okf.py', 'gc_static.py', 'session_brief.py', 'nudge_plan.py'];
+const SCRIPTS = ['_config.py', '_source.py', '_okf.py', '_plans.py', 'check_okf.py', 'check_architecture.py', 'archive_plans.py', 'capture_plan.py', 'gc_static.py', 'session_brief.py', 'nudge_plan.py', 'require_plan.py'];
+// The docs migration is a one-time upgrade tool: it runs from the skill, not from the repo.
+const MIGRATE = join(repo, 'poise/scripts/migrate_okf.py');
 
 async function loose(source, values = {}) {
   const text = await readFile(source, 'utf8');
@@ -27,6 +29,7 @@ async function workspace(t) {
   for (const name of SCRIPTS) {
     await put(`scripts/${name}`, await render(join(core, `scripts/${name}.tmpl`), { REPO_NAME: 'fixture' }));
   }
+  await put('poise.json', '{}\n');
   const git = (...args) => spawnSync('git', args, { cwd: root, encoding: 'utf8' });
   git('init', '-q');
   git('config', 'user.email', 'dev@example.com');
@@ -350,17 +353,17 @@ test('legacy docs migrate to OKF: dry run is read-only, apply is conformant and 
   await legacyTree(w);
   const legacyCheck = w.py(['scripts/check_okf.py']);
   assert.equal(legacyCheck.status, 0);
-  assert.match(legacyCheck.stdout, /OKF_LEGACY: docs\/exec-plans\/active\/auth.md[^\n]*REMEDIATION: run `make migrate-docs`/);
+  assert.match(legacyCheck.stdout, /OKF_LEGACY: docs\/exec-plans\/active\/auth.md[^\n]*REMEDIATION: ask your agent to "upgrade harness"/);
 
   const before = await snapshot(w.root);
-  const dry = w.py(['scripts/migrate_okf.py']);
+  const dry = w.py([MIGRATE, '--repo', w.root]);
   assert.equal(dry.status, 0, dry.stderr);
   assert.match(dry.stdout, /\+\+\+ b\/docs\/exec-plans\/active\/auth.md/);
   assert.match(dry.stdout, /UNCLASSIFIED: docs\/notes\/random.md/);
   assert.match(dry.stdout, /Dry run — nothing written/);
   assert.deepEqual(await snapshot(w.root), before);
 
-  const applied = w.py(['scripts/migrate_okf.py', '--apply']);
+  const applied = w.py([MIGRATE, '--repo', w.root, '--apply']);
   assert.equal(applied.status, 0, applied.stderr);
   const plan = await w.read('docs/exec-plans/active/auth.md');
   assert.match(plan, /^---\ntype: Exec Plan\ntitle: Add auth\ndescription: Users can log in.\nstatus: draft\naffects:\n  - api\n  - db\ngenerated:\n  by: process:poise-migrate\n  at: 2026-03-04T00:00:00Z\n---\n/);
@@ -388,8 +391,24 @@ test('legacy docs migrate to OKF: dry run is read-only, apply is conformant and 
   assert.equal(final.status, 0, final.stdout);
 
   const settled = await snapshot(w.root);
-  const again = w.py(['scripts/migrate_okf.py', '--apply']);
+  const again = w.py([MIGRATE, '--repo', w.root, '--apply']);
   assert.equal(again.status, 0, again.stderr);
   assert.match(again.stdout, /Migrated 0 concept\(s\), 0 index file\(s\)/);
   assert.deepEqual(await snapshot(w.root), settled);
+});
+
+test('plain docs: with frontmatter switched off nothing asks for it, and listings still work', async (t) => {
+  const w = await workspace(t);
+  await w.put('poise.json', JSON.stringify({ docs: { frontmatter: false } }));
+  await w.put('docs/index.md', '# Docs\n\n<!-- okf:listing -->\n');
+  await w.put('docs/architecture.md', '# Architecture\n\nHow it fits together.\n');
+  await w.put('docs/exec-plans/active/work.md', '# Work\n\n- [ ] step\n');
+  const written = w.py(['scripts/check_okf.py', '--write-index', '--fail-on-any']);
+  assert.equal(written.status, 0, written.stdout);
+  assert.match(written.stdout, /Docs: index listings are up to date\./);
+  assert.match(await w.read('docs/index.md'), /- \[Architecture\]\(architecture\.md\)/);
+  assert.doesNotMatch(w.py(['scripts/gc_static.py']).stdout, /OKF_NO_FRONTMATTER/);
+  // The same tree with the default setting does ask.
+  await w.put('poise.json', '{}');
+  assert.match(w.py(['scripts/check_okf.py']).stdout, /OKF_NO_FRONTMATTER: docs\/architecture\.md/);
 });

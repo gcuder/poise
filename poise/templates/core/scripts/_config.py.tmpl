@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""
+Harness configuration for {{REPO_NAME}}.
+
+Every rule the harness enforces lives in one data file, poise.json at the repo
+root: the layer order, package rules, style limits, post-edit commands and
+command-guard patterns. The scripts in this directory read it through load(),
+so changing a rule is an edit to poise.json, never to a script.
+
+Never raises: a missing or broken poise.json yields the defaults, and
+problems() says what is wrong so a checker can report it.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+CONFIG_PATH = REPO_ROOT / "poise.json"
+
+DEFAULTS: dict = {
+    "poise_version": "",
+    "repo_name": REPO_ROOT.name,
+    "description": "",
+    "language": "",
+    "agents": [],
+    "layers": [],
+    "cross_cutting": [],
+    "restricted_packages": [],   # [{"package", "allowed_layers": [...], "remediation"}]
+    "forbidden_packages": [],    # [{"package", "remediation"}]
+    "style": {
+        "max_file_lines": 400,
+        "source_extensions": [".py"],
+        "banned_logging": [],    # [{"pattern", "label"}]
+        "logger_hint": "Use the project logger.",
+        "naming_rules": [],      # [{"glob", "symbol_regex", "check", "hint"}]
+        "component_rules": [],   # [{"glob", "required", "hint"}]
+    },
+    "commands": {"run": "", "test": "", "lint": "", "typecheck": "", "format": "", "deploy": ""},
+    # Run on a file right after an agent edits it, in order. argv, never a shell
+    # string; {file} becomes the absolute path as one argument.
+    "checks": [],                # [{"extensions": [".py"], "command": "ruff", "args": ["format", "{file}"]}]
+    "check_timeout_seconds": 120,
+    # Extra command-guard patterns (regular expressions), added to the built-ins.
+    "guard": {"dangerous": [], "secrets": []},
+    "plan_gate": {"threshold": 2, "stale_days": 30, "commit": "agent"},
+    # false: docs/ are plain Markdown; frontmatter is neither required nor checked.
+    "docs": {"frontmatter": True},
+}
+
+_error: str | None = None
+
+
+def load() -> dict:
+    """poise.json merged over DEFAULTS (one level deep for nested objects)."""
+    global _error
+    config = json.loads(json.dumps(DEFAULTS))
+    try:
+        data = json.loads(CONFIG_PATH.read_text())
+        if not isinstance(data, dict):
+            raise ValueError("top level must be an object")
+    except FileNotFoundError:
+        _error = "poise.json is missing"
+        return config
+    except (OSError, ValueError) as error:
+        _error = f"poise.json cannot be read: {error}"
+        return config
+    _error = None
+    for key, value in data.items():
+        if isinstance(value, dict) and isinstance(config.get(key), dict):
+            config[key].update(value)
+        else:
+            config[key] = value
+    return config
+
+
+def problem() -> str | None:
+    """Why the last load() fell back to defaults, with its fix, or None."""
+    if _error is None:
+        return None
+    return (f"POISE: {_error}, so no project rules are loaded.\n"
+            "  REMEDIATION: restore poise.json at the repo root (git checkout poise.json), "
+            "or regenerate the harness. See docs/architecture.md.")

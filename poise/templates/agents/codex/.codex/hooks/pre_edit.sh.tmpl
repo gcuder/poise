@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# .codex/hooks/pre_edit.sh — {{REPO_NAME}}
+#
+# Codex PreToolUse hook on apply_patch. Codex sends the patch in
+# `tool_input.command`; the shared plan gate reads the `*** Update File:`
+# headers to see which files the patch touches. Exit 2 blocks the patch once a
+# session edits more than two source files with no live execution plan, and
+# the gate's stderr tells Codex to write the plan first. Docs and tests are
+# never counted, so writing the plan is never blocked.
+#
+# Disable with POISE_GATE=0.
+
+set -uo pipefail
+
+command -v python3 >/dev/null 2>&1 || exit 0
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+python3 "$ROOT/scripts/require_plan.py" --pretooluse

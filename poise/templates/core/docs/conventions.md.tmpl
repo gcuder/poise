@@ -12,7 +12,7 @@ generated:
 
 ## Style
 
-- **Formatter**: `{{FORMAT_TOOL}}` (enforced via post-write hook — runs automatically)
+- **Formatter**: `{{FORMAT_TOOL}}` (runs automatically after each edit)
 - **Linter**: `{{LINT_TOOL}}`
 - **Types**: `{{TYPECHECK_TOOL}}` — strict mode, no `Any` / untyped returns
 - **Language version**: {{LANGUAGE_VERSION}}
@@ -44,7 +44,7 @@ client = anthropic.Anthropic(...)
 
 ## Style invariants
 
-Enforced by `scripts/check_style.py` (post-write hook + pre-commit).
+Enforced by `scripts/check_style.py` (post-edit checks + pre-commit).
 Each violation prints a `REMEDIATION:` line — read it and fix in-place.
 
 ### File size

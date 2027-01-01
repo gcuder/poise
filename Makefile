@@ -8,6 +8,9 @@
 #
 # Codex must be RESTARTED after install or sync — it reloads skill metadata
 # on launch only.
+#
+# No clone? `curl -fsSL https://raw.githubusercontent.com/gcuder/poise/main/install.sh | sh`
+# does the same copy. Claude Code can also install poise as a plugin.
 
 .PHONY: install sync install-check uninstall help _copy test
 
@@ -29,7 +32,7 @@ help:
 	@echo "  make sync            re-copy after a git pull; clobbers without prompt"
 	@echo "  make install-check   report status of each install dir"
 	@echo "  make uninstall       remove all three install dirs (prompts unless FORCE=1)"
-	@echo "  make test            run adapter and installer tests (npm ci first)"
+	@echo "  make test            run generator, adapter and installer tests (npm ci first)"
 	@echo ""
 	@echo "Codex must be restarted after install or sync to reload skill metadata."
 
@@ -113,6 +116,7 @@ uninstall:
 _copy:
 	@mkdir -p "$$(dirname "$(CLAUDE_DEST)")" "$$(dirname "$(CODEX_DEST)")" "$$(dirname "$(PI_DEST)")"
 	@rm -rf "$(CLAUDE_DEST)" "$(CODEX_DEST)" "$(PI_DEST)"
+	@find "$(SKILL_SRC)" -name __pycache__ -type d -prune -exec rm -rf {} +
 	@cp -R "$(SKILL_SRC)" "$(CLAUDE_DEST)"
 	@cp -R "$(SKILL_SRC)" "$(CODEX_DEST)"
 	@cp -R "$(SKILL_SRC)" "$(PI_DEST)"

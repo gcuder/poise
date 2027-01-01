@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """
-Migrate {{REPO_NAME}}'s docs/ from the pre-OKF poise format to an OKF v0.2
-bundle.
+Migrate a repo's docs/ from the pre-OKF poise format to an OKF v0.2 bundle.
+
+Runs from the poise skill against a target repo; it is a one-time upgrade tool,
+so it is not copied into generated repos. It uses the target repo's own
+scripts/_okf.py and scripts/check_okf.py: refresh those first (`poise.py upgrade`).
 
 Dry run by default: prints a unified diff and touches nothing. --apply writes.
 Idempotent: files that already have frontmatter with `type` are skipped, so a
@@ -21,18 +24,29 @@ Migrated content is marked `generated.by: process:poise-migrate` with no
 `verified` entry — it reads as unverified until a person reviews it.
 
 Usage:
-    python scripts/migrate_okf.py          # dry run
-    python scripts/migrate_okf.py --apply  # write changes
+    python3 migrate_okf.py --repo PATH          # dry run
+    python3 migrate_okf.py --repo PATH --apply  # write changes
 """
 from __future__ import annotations
 
 import difflib
+import os
 import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+def _repo() -> Path:
+    args = sys.argv[1:]
+    return Path(args[args.index("--repo") + 1] if "--repo" in args else ".").resolve()
+
+
+REPO = _repo()
+if not (REPO / "scripts" / "_okf.py").is_file():
+    sys.exit(f"migrate_okf: {REPO}/scripts/_okf.py not found. Run `poise.py upgrade --repo {REPO}` first.")
+os.environ["CLAUDE_PROJECT_DIR"] = str(REPO)
+sys.path.insert(0, str(REPO / "scripts"))
 import _okf  # noqa: E402
 import check_okf  # noqa: E402
 
@@ -176,8 +190,7 @@ def main() -> int:
     pending = bool(changes or renames or log_text or not root_index.exists())
     if not apply:
         if pending:
-            print("\nDry run — nothing written. Rerun with --apply "
-                  "(`make migrate-docs APPLY=1`) to migrate.")
+            print("\nDry run — nothing written. Rerun with --apply to migrate.")
         else:
             print("migrate_okf: docs/ is already in OKF format.")
         return 0

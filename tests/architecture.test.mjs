@@ -4,9 +4,9 @@ import { mkdtemp, mkdir, writeFile, rm, realpath } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { coreScripts } from './fixtures.mjs';
+import { generate, configure } from './fixtures.mjs';
 
-// The Python boundary checker against a rendered template: db → services → api.
+// The boundary and style linters in a generated repo: db → services → api.
 async function workspace(t, parent = 'poise-arch-') {
   const base = await realpath(await mkdtemp(join(tmpdir(), parent)));
   t.after(() => rm(base, { recursive: true, force: true }));
@@ -17,7 +17,7 @@ async function workspace(t, parent = 'poise-arch-') {
     await mkdir(dirname(join(root, path)), { recursive: true });
     await writeFile(join(root, path), content);
   };
-  await coreScripts(put);
+  await generate(root);
   const check = (...files) => spawnSync('python3', ['scripts/check_architecture.py', ...files], { cwd: root, encoding: 'utf8' });
   return { root, put, check };
 }
@@ -87,8 +87,85 @@ test('style check skips tests/ for named files the same way a full scan does', a
   assert.match(style().stdout, /1 violation\(s\)\./);
 });
 
-test('the gate and the docs nudge agree on what a source file is', async (t) => {
+test('TypeScript and JavaScript: relative paths, tsconfig aliases, require and re-exports', async (t) => {
   const w = await workspace(t);
-  const result = spawnSync('python3', ['-c', 'import sys; sys.path.insert(0, "scripts"); import _plans, require_plan, nudge_docs; print(require_plan.SOURCE_EXTENSIONS is _plans.SOURCE_EXTENSIONS, nudge_docs.SOURCE_EXTENSIONS is _plans.SOURCE_EXTENSIONS, all(e in _plans.SOURCE_EXTENSIONS for e in [".js", ".jsx", ".cs", ".php"]))'], { cwd: w.root, encoding: 'utf8' });
-  assert.equal(result.stdout.trim(), 'True True True', result.stderr);
+  await w.put('tsconfig.json', '{\n  // comments and trailing commas are allowed here\n  "compilerOptions": { "baseUrl": ".", "paths": { "@app/*": ["web/src/*"], } },\n}\n');
+  await w.put('web/src/db/repo.ts', [
+    'import { handler } from "../api/routes";',
+    'import type { Route } from "@app/api/types";',
+    'const late = await import("@/services/users");',
+    'export * from "./local";',
+    'import { Pool } from "pg"; // an ordinary package',
+    '// import { x } from "../api/commented-out";',
+    'const sdk = require("forbidden_sdk/client");',
+  ].join('\n') + '\n');
+  await w.put('web/src/api/routes.tsx', 'import { repo } from "../db/repo";\nimport { Storage } from "@google-cloud/storage";\n');
+  await w.put('web/src/db/blobs.js', 'const { Storage } = require("@google-cloud/storage");\n');
+  await configure(w.root, (c) => { c.restricted_packages.push({ package: '@google-cloud/storage', allowed_layers: ['db'], remediation: 'Use web/src/db/blobs.js.' }); });
+  const result = w.check();
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stdout, /web\/src\/db\/repo\.ts:1\n  'db\/' imports from 'api\/'/);
+  assert.match(result.stdout, /web\/src\/db\/repo\.ts:2\n  'db\/' imports from 'api\/'/);
+  assert.match(result.stdout, /web\/src\/db\/repo\.ts:3\n  'db\/' imports from 'services\/'/);
+  assert.match(result.stdout, /web\/src\/db\/repo\.ts:7\n  Forbidden import: 'forbidden_sdk'/);
+  assert.doesNotMatch(result.stdout, /repo\.ts:[456]\n/);
+  assert.match(result.stdout, /web\/src\/api\/routes\.tsx:2\n  '@google-cloud\/storage' used in layer 'api', only allowed in: \['db'\]\n  REMEDIATION: Use web\/src\/db\/blobs\.js\./);
+  assert.doesNotMatch(result.stdout, /VIOLATION web\/src\/db\/blobs\.js/);
+  assert.match(result.stdout, /5 violation\(s\)\./);
+});
+
+test('Go: imports are resolved through the module path in go.mod', async (t) => {
+  const w = await workspace(t);
+  await w.put('svc/go.mod', 'module example.com/svc\n\ngo 1.22\n');
+  await w.put('svc/internal/db/store.go', 'package db\n\nimport (\n\t"fmt"\n\tapi "example.com/svc/internal/api"\n\t"forbidden_sdk/client"\n)\n\nimport "example.com/svc/internal/services/users"\n');
+  await w.put('svc/internal/api/handler.go', 'package api\n\nimport "example.com/svc/internal/db"\nimport "example.com/other/api"\n');
+  const result = w.check();
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stdout, /svc\/internal\/db\/store\.go:5\n  'db\/' imports from 'api\/'/);
+  assert.match(result.stdout, /svc\/internal\/db\/store\.go:6\n  Forbidden import: 'forbidden_sdk'/);
+  assert.match(result.stdout, /svc\/internal\/db\/store\.go:9\n  'db\/' imports from 'services\/'/);
+  assert.doesNotMatch(result.stdout, /VIOLATION svc\/internal\/api\/handler\.go/);
+  assert.match(result.stdout, /3 violation\(s\)\./);
+});
+
+test('Rust: crate, super and nested use trees, and paths written inline', async (t) => {
+  const w = await workspace(t);
+  await w.put('rs/Cargo.toml', '[package]\nname = "rs"\n');
+  await w.put('rs/src/db/mod.rs', 'use crate::api::{routes, handlers::{self, Foo}};\npub(crate) use super::services::users;\nuse forbidden_sdk::Client;\nuse std::collections::HashMap;\n\nfn f() { crate::api::call(); }\n');
+  await w.put('rs/src/api/routes.rs', 'use crate::db::models::User;\nuse super::super::db;\n');
+  const result = w.check();
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stdout, /rs\/src\/db\/mod\.rs:1\n  'db\/' imports from 'api\/'/);
+  assert.match(result.stdout, /rs\/src\/db\/mod\.rs:2\n  'db\/' imports from 'services\/'/);
+  assert.match(result.stdout, /rs\/src\/db\/mod\.rs:3\n  Forbidden import: 'forbidden_sdk'/);
+  assert.match(result.stdout, /rs\/src\/db\/mod\.rs:6\n  'db\/' imports from 'api\/'/);
+  assert.doesNotMatch(result.stdout, /VIOLATION rs\/src\/api\/routes\.rs/);
+  assert.match(result.stdout, /4 violation\(s\)\./);
+});
+
+test('a language the linter cannot read is named, never reported as a pass', async (t) => {
+  const w = await workspace(t);
+  await w.put('app/db/Repo.java', 'import app.api.Routes;\n');
+  const result = w.check();
+  assert.equal(result.status, 0, result.stdout);
+  assert.match(result.stdout, /NOTE: boundaries are NOT checked for \.java files/);
+  const brief = spawnSync('python3', ['scripts/session_brief.py'], { cwd: w.root, encoding: 'utf8', input: '{}' });
+  assert.match(brief.stdout, /Boundaries are NOT checked for \.java files/);
+});
+
+test('rules are data: editing poise.json changes the linters, a broken one is reported', async (t) => {
+  const w = await workspace(t);
+  await w.put('app/services/users.py', 'import requests\n\nclass user_service:\n    pass\n');
+  assert.equal(w.check().status, 0);
+  await configure(w.root, (c) => {
+    c.forbidden_packages.push({ package: 'requests', remediation: 'Use app/core/http.py.' });
+    c.style.naming_rules = [{ glob: 'app/services/**/*.py', symbol_regex: '^[A-Z]', check: 'class', hint: 'Service classes are PascalCase.' }];
+  });
+  assert.match(w.check().stdout, /Forbidden import: 'requests'\n  REMEDIATION: Use app\/core\/http\.py\./);
+  const style = spawnSync('python3', ['scripts/check_style.py'], { cwd: w.root, encoding: 'utf8' });
+  assert.match(style.stdout, /Class 'user_service' does not match \^\[A-Z\]\.\n  REMEDIATION: Service classes are PascalCase\./);
+  await w.put('poise.json', '{ not json');
+  const broken = w.check();
+  assert.equal(broken.status, 1);
+  assert.match(broken.stdout, /POISE: poise\.json cannot be read[\s\S]*REMEDIATION: restore poise\.json/);
 });

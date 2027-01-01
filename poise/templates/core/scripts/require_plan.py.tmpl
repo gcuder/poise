@@ -3,23 +3,29 @@
 Plan gate for {{REPO_NAME}}.
 
 Blocks multi-file source edits until an execution plan exists in
-docs/exec-plans/active/. The harness's own rule: work touching more than
-two modules gets a plan first. Single / two-file changes are never gated.
+docs/exec-plans/active/. The harness's own rule: work touching more than two
+source files gets a plan first. One- and two-file changes are never gated.
+
+What counts:
+  - Files are counted per task: each new prompt starts the count again, so a
+    long session of small fixes is never gated.
+  - A source file is code that is neither under docs/ nor a test, so a fix
+    plus its test is one file, and writing the plan is never blocked.
+  - A plan opens the gate only while it is live: it has an unticked step and
+    has changed within `plan_gate.stale_days`. A finished or forgotten file in
+    active/ does not switch the gate off.
 
 Two modes:
-  --pretooluse   Edit-time gate. Reads the agent's PreToolUse JSON envelope
-                 on stdin (session_id, tool_input.file_path). Exit 2 with a
-                 remediation on stderr to block the edit; exit 0 to allow.
-                 (Claude Code blocks on exit 2 and feeds stderr to the model;
-                 the OpenCode plugin throws on a non-zero exit.)
-  --staged       Commit-time backstop (lefthook pre-commit). Counts staged
-                 source files; exit 1 with remediation to block the commit;
-                 exit 0 to allow. Agent-agnostic — this is Codex's gate.
+  --pretooluse   Edit-time gate. Reads the agent's PreToolUse JSON on stdin:
+                 `tool_input.file_path`, or an apply_patch body (Codex) whose
+                 `*** Update File:` headers name the files. Exit 2 with the
+                 remediation on stderr blocks the edit; exit 0 allows it.
+  --staged       Commit-time backstop (lefthook pre-commit). By default it
+                 blocks a commit made by a coding agent and only warns a
+                 person. `plan_gate.commit` in poise.json, or the
+                 POISE_GATE_COMMIT variable, sets `agent`, `block` or `off`.
 
-Writing the plan itself is never blocked — anything under docs/ and any
-non-source file is exempt, so there is no deadlock.
-
-Disable with POISE_GATE=0.
+Disable everything with POISE_GATE=0.
 """
 
 from __future__ import annotations
@@ -29,31 +35,33 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _config  # noqa: E402
 import _plans  # noqa: E402
+import _source  # noqa: E402
 
-SOURCE_EXTENSIONS = _plans.SOURCE_EXTENSIONS
-PLAN_THRESHOLD = 2  # more than this many source files without a plan → block
+GATE = _config.load()["plan_gate"]
+PLAN_THRESHOLD = int(GATE["threshold"])  # more source files than this without a plan → block
 
-REMEDIATION = (
-    f"POISE PLAN GATE: this task is editing more than {PLAN_THRESHOLD} source "
-    "files with no execution plan.\n"
-    "Create docs/exec-plans/active/<slug>.md FIRST (enter plan mode / use your "
-    "plan tool / run /plan), then work from it, checking off `- [ ]` steps.\n"
-    "Writing the plan is not blocked. Disable the gate with POISE_GATE=0."
-)
+# Variables a coding agent sets for the commands it runs. POISE_AGENT is set by
+# this harness's own adapters where the agent lets them.
+AGENT_MARKERS = ("POISE_AGENT", "CLAUDECODE", "CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED",
+                 "CODEX_THREAD_ID")
 
 
-def _is_source(path: str) -> bool:
-    p = path.strip().replace("\\", "/")
-    if not p:
-        return False
-    # Never gate docs (the plan lives there) or non-source files.
-    if "docs" in Path(p).parts:
-        return False
-    return Path(p).suffix in SOURCE_EXTENSIONS
+def remediation() -> str:
+    lines = [
+        f"POISE PLAN GATE: this task is editing more than {PLAN_THRESHOLD} source "
+        "files with no live execution plan.",
+        "Create docs/exec-plans/active/<slug>.md FIRST (enter plan mode / use your "
+        "plan tool / run /plan), then work from it, checking off `- [ ]` steps.",
+    ]
+    lines += [f"Not counted: {line}" for line in _plans.idle_plans()]
+    lines.append("Writing the plan is not blocked, and tests do not count. Disable the gate with POISE_GATE=0.")
+    return "\n".join(lines)
 
 
 def _state_path(session_id: str) -> Path:
@@ -61,24 +69,56 @@ def _state_path(session_id: str) -> Path:
     return Path(tempfile.gettempdir()) / f"poise-plan-gate-{safe}.json"
 
 
-def _seen_files(session_id: str) -> set[str]:
+def _state(session_id: str) -> dict:
+    """{"task": files counted since the last prompt, "session": every file counted}."""
     try:
         data = json.loads(_state_path(session_id).read_text())
-        return set(data) if isinstance(data, list) else set()
-    except (OSError, json.JSONDecodeError, ValueError):
-        return set()
+    except (OSError, ValueError):
+        data = {}
+    if isinstance(data, list):  # state written by poise 1.x
+        data = {"task": data, "session": data}
+    if not isinstance(data, dict):
+        data = {}
+    return {"task": list(data.get("task") or []), "session": list(data.get("session") or [])}
 
 
-def _save_files(session_id: str, files: set[str]) -> None:
+def _save(session_id: str, state: dict) -> None:
     try:
-        _state_path(session_id).write_text(json.dumps(sorted(files)))
+        _state_path(session_id).write_text(json.dumps(state))
     except OSError:
         pass
 
 
-def _block(code: int) -> int:
-    print(REMEDIATION, file=sys.stderr)
-    return code
+def new_task(session_id: str) -> None:
+    """A new prompt is a new task: the count starts again.
+
+    Called by nudge_plan.py, which every adapter runs when the user sends a
+    prompt. Without this, a long session of small unrelated fixes would hit the
+    limit on its third file.
+    """
+    state = _state(session_id)
+    if state["task"]:
+        _save(session_id, {"task": [], "session": state["session"]})
+
+
+def _agent_edited(sources: list[str]) -> bool:
+    """True when an agent session's edit-time gate saw one of these files today.
+
+    The edit hooks record the files they count, so a commit of those files is
+    an agent's commit even when the agent sets no environment marker.
+    """
+    wanted = {str((_plans.project_dir() / name).resolve()) for name in sources}
+    cutoff = time.time() - 86400
+    for state in Path(tempfile.gettempdir()).glob("poise-plan-gate-*.json"):
+        try:
+            if state.stat().st_mtime < cutoff:
+                continue
+            data = json.loads(state.read_text())
+            if wanted & set(data if isinstance(data, list) else data.get("session") or []):
+                return True
+        except (OSError, ValueError, TypeError, AttributeError):
+            continue
+    return False
 
 
 def pretooluse() -> int:
@@ -91,36 +131,42 @@ def pretooluse() -> int:
     except json.JSONDecodeError:
         payload = {}
 
-    tool_input = payload.get("tool_input") or {}
-    file_path = tool_input.get("file_path") or tool_input.get("path") or ""
-    if not _is_source(file_path):
-        return 0
-    if _plans.has_active_plan():
+    sources = [str(path) for path in _source.hook_files(payload) if _source.is_source(path)]
+    if not sources or _plans.live_plans():
         return 0
 
     session_id = str(payload.get("session_id") or "default")
-    seen = _seen_files(session_id)
-    seen.add(os.path.abspath(file_path))
-    _save_files(session_id, seen)
+    state = _state(session_id)
+    seen = set(state["task"]) | set(sources)
+    _save(session_id, {"task": sorted(seen), "session": sorted(set(state["session"]) | seen)})
 
     if len(seen) > PLAN_THRESHOLD:
-        return _block(2)
+        print(remediation(), file=sys.stderr)
+        return 2
     return 0
 
 
 def staged() -> int:
-    if _plans.has_active_plan():
+    mode = os.environ.get("POISE_GATE_COMMIT") or str(GATE["commit"])
+    if mode == "off" or _plans.live_plans():
         return 0
     try:
         out = subprocess.run(
-            ["git", "diff", "--cached", "--name-only"],
-            capture_output=True, text=True, check=False,
+            ["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR"],
+            cwd=_plans.project_dir(), capture_output=True, text=True, check=False,
         ).stdout
-    except FileNotFoundError:
+    except OSError:
         return 0
-    source = [f for f in out.splitlines() if _is_source(f)]
-    if len(source) > PLAN_THRESHOLD:
-        return _block(1)
+    sources = [f for f in out.splitlines() if _source.is_source(_plans.project_dir() / f)]
+    if len(sources) <= PLAN_THRESHOLD:
+        return 0
+    if mode == "block" or any(os.environ.get(name) for name in AGENT_MARKERS) or _agent_edited(sources):
+        print(remediation(), file=sys.stderr)
+        return 1
+    # A person committing by hand: say it, do not stop them.
+    print(f"POISE: this commit changes {len(sources)} source files with no live execution plan. "
+          "Not blocked for a person; set plan_gate.commit to \"block\" in poise.json to enforce it.",
+          file=sys.stderr)
     return 0
 
 

@@ -19,7 +19,8 @@ test('installer supports Pi agent-dir override, paths with spaces, sync/status/u
   const installed = command('install');
   assert.equal(installed.status, 0, installed.stdout + installed.stderr);
   for (const dest of dests) {
-    assert.match(await readFile(join(dest, 'SKILL.md'), 'utf8'), /#### Pi/);
+    assert.match(await readFile(join(dest, 'SKILL.md'), 'utf8'), /scripts\/poise\.py init/);
+    await access(join(dest, 'scripts/poise.py'));
     await access(join(dest, 'templates/agents/pi/.pi/extensions/harness.ts.tmpl'));
   }
   assert.match(command('install-check').stdout, /Pi[\s\S]*in sync/);
@@ -34,6 +35,45 @@ test('installer supports Pi agent-dir override, paths with spaces, sync/status/u
   await mkdir(join(piDir, 'skills/unrelated'), { recursive: true });
   await writeFile(join(piDir, 'skills/unrelated/keep'), 'keep');
   assert.equal(command('uninstall', 'FORCE=1').status, 0);
+  for (const dest of dests) await assert.rejects(access(dest));
+  await access(join(piDir, 'skills/unrelated/keep'));
+});
+
+test('install.sh installs without a clone, updates in place, and removes only its own directories', async (t) => {
+  const home = await mkdtemp(join(tmpdir(), 'poise curl install '));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const piDir = join(home, 'custom pi');
+  const run = (...args) => spawnSync('sh', [join(repo, 'install.sh'), ...args], {
+    encoding: 'utf8', env: { ...process.env, HOME: home, CODEX_HOME: join(home, 'cx'), PI_CODING_AGENT_DIR: piDir, POISE_SRC: repo },
+  });
+  const dests = [join(home, '.claude/skills/poise'), join(home, 'cx/skills/poise'), join(piDir, 'skills/poise')];
+  const first = run();
+  assert.equal(first.status, 0, first.stdout + first.stderr);
+  assert.match(first.stdout, /poise \d+\.\d+\.\d+ is installed for Claude Code, OpenCode, Codex and Pi\./);
+  for (const dest of dests) {
+    await access(join(dest, 'SKILL.md'));
+    await access(join(dest, 'scripts/poise.py'));
+    await access(join(dest, 'templates/core/scripts/post_edit.py.tmpl'));
+  }
+  // The installed copy can generate a harness on its own.
+  const target = join(home, 'some repo');
+  await mkdir(target);
+  await writeFile(join(target, 'go.mod'), 'module example.com/x\n');
+  const cli = (...args) => spawnSync('python3', [join(dests[0], 'scripts/poise.py'), ...args, '--repo', target], { encoding: 'utf8' });
+  assert.equal(cli('detect', '--write').status, 0);
+  assert.equal(cli('init', '--agents', 'codex').status, 0);
+  await access(join(target, '.codex/hooks/pre_edit.sh'));
+  // Running it again updates; stale files from an older install do not survive.
+  await writeFile(join(dests[2], 'stale-file'), 'old');
+  await mkdir(join(piDir, 'skills/unrelated'), { recursive: true });
+  await writeFile(join(piDir, 'skills/unrelated/keep'), 'keep');
+  assert.equal(run().status, 0);
+  await assert.rejects(access(join(dests[2], 'stale-file')));
+  // A source without the skill installs nothing and says so.
+  const bad = spawnSync('sh', [join(repo, 'install.sh')], { encoding: 'utf8', env: { ...process.env, HOME: home, POISE_SRC: home } });
+  assert.notEqual(bad.status, 0);
+  assert.match(bad.stderr, /Nothing was installed/);
+  assert.equal(run('--uninstall').status, 0);
   for (const dest of dests) await assert.rejects(access(dest));
   await access(join(piDir, 'skills/unrelated/keep'));
 });
