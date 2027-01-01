@@ -29,7 +29,6 @@ import argparse
 import ast
 import hashlib
 import json
-import os
 import re
 import shutil
 import subprocess
@@ -104,7 +103,6 @@ LANGUAGES: dict[str, dict] = {
     },
 }
 SKIP = {".git", "node_modules", ".venv", "venv", "dist", "build", "target", "docs", "scripts", "tests", "test"}
-SKIP_PACKS = {"node_modules", "venv", "dist", "build", "target", "__pycache__", "docs", "vendor", "site-packages"}
 
 
 def detect_language(repo: Path) -> str:
@@ -141,66 +139,11 @@ def _command_known(repo: Path, line: str) -> bool:
     return _tool_known(repo, command, args)
 
 
-# ── Rule packs ───────────────────────────────────────────────────────────────
-
-# slop-guard (https://github.com/gcuder/slop-guard) copies its lint rules into a
-# repository with a skill of its own. poise installs nothing: it finds the copy,
-# runs it as a check after every edit and at commit, and keeps the copied files
-# out of its own checks.
-SLOP_GUARD_PYTHON = 12  # the Python pack needs 3.12 or newer
-OXLINT_CONFIGS = (".oxlintrc.json", "oxlint.config.ts", "oxlint.config.mts", "oxlint.config.js", "vite.config.ts")
-OXLINT_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]
-
-
-def _has(path: Path, text: str) -> bool:
-    try:
-        return text in path.read_text(errors="ignore")
-    except OSError:
-        return False
-
-
-def slop_guard(repo: Path) -> list[dict]:
-    """The slop-guard packs copied into this repository, wherever its installer was pointed.
-
-    Each: `path`, `kind` (python, or oxlint for the TypeScript / JavaScript plugin),
-    `marker` (the text that shows a `checks` entry runs it) and the `check` to
-    propose, which is None for a Python pack that cannot be run as a module.
-    """
-    found: list[dict] = []
-    for directory, subdirs, names in os.walk(repo):
-        here = Path(directory)
-        parts = here.relative_to(repo).parts
-        pack = None
-        if parts and "__main__.py" in names and _has(here / "cli.py", 'prog="slop-guard"'):
-            module = ".".join(parts)
-            runnable = all(part.isidentifier() for part in parts)
-            pack = {"kind": "python", "marker": module, "check": {
-                "extensions": [".py"], "command": "python3", "args": ["-m", module, "{file}"]} if runnable else None}
-        elif parts and "index.ts" in names and _has(here / "index.ts", 'name: "slop-guard"'):
-            pack = {"kind": "oxlint", "marker": "oxlint", "check": {
-                "extensions": list(OXLINT_EXTENSIONS), "command": "npx", "args": ["oxlint", "{file}"]}}
-        if pack:
-            found.append({"path": "/".join(parts), **pack})
-        # A pack is not searched for another one, and nothing is copied this deep.
-        subdirs[:] = [] if pack or len(parts) >= 5 else sorted(d for d in subdirs if d not in SKIP_PACKS and not d.startswith("."))
-    return found
-
-
-def _runs(checks: list, pack: dict) -> dict | None:
-    """The `checks` entry that runs this pack."""
-    for check in checks:
-        if isinstance(check, dict) and pack["marker"] in " ".join(map(str, [check.get("command"), *(check.get("args") or [])])):
-            return check
-    return None
-
-
 def detect(repo: Path) -> dict:
     language = detect_language(repo)
     lang = LANGUAGES.get(language, {})
     checks = [{"extensions": lang["extensions"], "command": command, "args": args}
               for command, args in lang.get("checks", []) if _tool_known(repo, command, args)]
-    packs = slop_guard(repo)
-    checks += [pack["check"] for pack in packs if pack["check"]]
     agents = [agent for agent in AGENTS if (repo / AGENT_DIRS[agent]).is_dir()]
     commands = {"run": "", "test": "", "lint": "", "typecheck": "", "format": "", "deploy": ""}
     for name, line in lang.get("commands", {}).items():
@@ -227,7 +170,6 @@ def detect(repo: Path) -> dict:
         },
         "commands": commands,
         "checks": checks,
-        "vendored": [pack["path"] for pack in packs],
         "guard": {"dangerous": [], "secrets": []},
         "plan_gate": {"threshold": 2, "stale_days": 30, "commit": "agent", "review": False},
         "docs": {"frontmatter": True},
@@ -244,8 +186,8 @@ def source_dirs(repo: Path) -> list[str]:
             continue
         for child in children:
             if any(f.suffix in {".py", ".ts", ".tsx", ".js", ".go", ".rs"} for f in child.glob("*") if f.is_file()):
-                found.add(child.relative_to(repo).as_posix())
-    return sorted(found - {pack["path"] for pack in slop_guard(repo)})
+                found.add(str(child.relative_to(repo)))
+    return sorted(found)
 
 
 # ── Adopting a harness generated before poise.json existed ───────────────────
@@ -717,15 +659,7 @@ def problems(config: dict) -> list[str]:
         if not (isinstance(check, dict) and check.get("command") and isinstance(check.get("args"), list)
                 and isinstance(check.get("extensions"), list)):
             found.append(f"checks: each entry needs extensions, command and args ({check})")
-    vendored = config.get("vendored", [])
-    if not isinstance(vendored, list) or not all(_inside_repo(entry) for entry in vendored):
-        found.append("vendored: must be a list of directories inside the repo, such as tools/slop_guard")
     return found
-
-
-def _inside_repo(entry: object) -> bool:
-    return (isinstance(entry, str) and bool(entry.strip("./")) and not Path(entry).is_absolute()
-            and ".." not in Path(entry).parts)
 
 
 def unfilled(repo: Path) -> dict[str, list[str]]:
@@ -783,11 +717,6 @@ def cmd_detect(args: argparse.Namespace) -> int:
         print("Source directories (candidates for `layers`, most basic first): " + ", ".join(dirs), file=sys.stderr)
     if not config["checks"]:
         print("No formatter or linter found for `checks`; add them to poise.json if the repo has any.", file=sys.stderr)
-    for pack in slop_guard(repo):
-        does = "`checks` runs it on every edited file" if pack["check"] else \
-            "it cannot be run from there (see `doctor` once poise.json is written)"
-        print(f"slop-guard found in {pack['path']}: {does}, and `vendored` keeps its own files out of the checks "
-              "and the plan gate.", file=sys.stderr)
     return 0
 
 
@@ -800,9 +729,7 @@ def cmd_init(args: argparse.Namespace) -> int:
     if found:
         print("poise.json needs fixing first:\n" + "\n".join(f"  - {line}" for line in found))
         return 1
-    out = apply(repo, config, force=args.force)
-    out["notes"] += slop_guard_issues(repo)
-    _report(out, False)
+    _report(apply(repo, config, force=args.force), False)
     _todo(repo)
     print(f"\nHarness {version()} written. Next: fill the placeholders above, then `poise.py doctor --repo {repo}`.")
     return 0
@@ -825,59 +752,9 @@ def cmd_upgrade(args: argparse.Namespace) -> int:
         print("poise.json needs fixing first:\n" + "\n".join(f"  - {line}" for line in found))
         return 1
     before = config.get("poise_version") or "unknown"
-    out = apply(repo, config, force=args.force, dry=args.dry_run)
-    out["notes"] += slop_guard_issues(repo)
-    _report(out, args.dry_run)
+    _report(apply(repo, config, force=args.force, dry=args.dry_run), args.dry_run)
     print(f"\n{'Would upgrade' if args.dry_run else 'Upgraded'} harness {before} → {version()}.")
     return 0
-
-
-def slop_guard_issues(repo: Path, run: bool = False) -> list[str]:
-    """What keeps a vendored slop-guard pack from doing its job, each with its fix.
-
-    Reads poise.json itself: load() fills a missing key from detect(), the generated scripts do not.
-    With `run`, it also starts the interpreter the Python pack is run with, to read its version.
-    """
-    try:
-        given = json.loads((repo / "poise.json").read_text())
-    except (OSError, ValueError):
-        return []
-    checks, vendored = given.get("checks"), given.get("vendored")
-    checks, vendored = checks if isinstance(checks, list) else [], vendored if isinstance(vendored, list) else []
-    listed = [Path(entry).as_posix() for entry in vendored if isinstance(entry, str)]
-    issues = []
-    for pack in slop_guard(repo):
-        where = f"slop-guard is vendored in {pack['path']} but"
-        check = _runs(checks, pack)
-        if not pack["check"]:
-            issues.append(f"{where} cannot be run from there: `python3 -m` needs every folder name on the way to be a "
-                          "plain name. Move it, for example to tools/slop_guard")
-        elif not check:
-            issues.append(f"{where} nothing in `checks` runs it: add {json.dumps(pack['check'])} to poise.json")
-        elif run and pack["kind"] == "python":
-            issues += _python_too_old(repo, str(check.get("command")))
-        if pack["kind"] == "oxlint" and not any(_has(repo / name, "slop-guard") for name in OXLINT_CONFIGS):
-            issues.append(f"{where} no Oxlint config loads it, so its rules do not run: add it under `jsPlugins` "
-                          f"in {OXLINT_CONFIGS[0]}")
-        if not any(pack["path"] == entry or pack["path"].startswith(entry + "/") for entry in listed):
-            issues.append(f"{where} `vendored` does not list it, so its files are checked and counted by the plan "
-                          f"gate: add \"{pack['path']}\" to `vendored` in poise.json")
-    return issues
-
-
-def _python_too_old(repo: Path, command: str) -> list[str]:
-    if "python" not in Path(command).name:
-        return []  # a wrapper such as uv: its interpreter is not ours to guess
-    try:
-        done = subprocess.run([command, "-c", "import sys; print(sys.version_info[1] if sys.version_info[0] == 3 else 0)"],
-                              cwd=repo, capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
-        minor = int(done.stdout.strip())
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        return []  # a missing command is reported with the other `checks`
-    if minor >= SLOP_GUARD_PYTHON:
-        return []
-    return [f"slop-guard is written for Python 3.{SLOP_GUARD_PYTHON} or newer, and `{command}` is 3.{minor}: it can fail "
-            "where it should report a finding. Put a newer interpreter in that `checks` entry, such as .venv/bin/python"]
 
 
 def cmd_doctor(args: argparse.Namespace) -> int:
@@ -895,7 +772,6 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     for check in config["checks"]:
         if not shutil.which(check["command"]):
             issues.append(f"checks: `{check['command']}` is not installed")
-    issues += slop_guard_issues(repo, run=True)
     if not shutil.which("lefthook"):
         issues.append("lefthook is not installed, so the commit-time checks do not run (https://lefthook.dev)")
     elif (repo / ".git").exists() and not (repo / ".git/hooks/pre-commit").exists():

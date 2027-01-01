@@ -24,8 +24,6 @@ import re
 from pathlib import Path
 from typing import NamedTuple
 
-import _config  # in this directory, which every script that imports this one puts on sys.path
-
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 SOURCE_EXTENSIONS = {
@@ -73,32 +71,18 @@ def is_harness(path: Path | str) -> bool:
     return rel(path).as_posix() in _harness
 
 
-_vendored: list[tuple[str, ...]] | None = None
-
-
-def is_vendored(path: Path | str) -> bool:
-    """A file under a directory listed as `vendored` in poise.json: code copied in from elsewhere."""
-    global _vendored
-    if _vendored is None:
-        listed = _config.load().get("vendored")
-        _vendored = [Path(entry).parts for entry in listed if isinstance(entry, str) and entry.strip("./")] \
-            if isinstance(listed, list) else []
-    parts = rel(path).parts
-    return any(parts[:len(entry)] == entry for entry in _vendored)
-
-
 def is_source(path: Path | str) -> bool:
-    """A file the plan gate counts: source code that is not docs, a test, vendored, or the harness itself."""
+    """A file the plan gate counts: source code that is not docs, a test, or the harness itself."""
     path = rel(path)
     return (path.suffix in SOURCE_EXTENSIONS and "docs" not in path.parts
-            and not is_test(path) and not is_harness(path) and not is_vendored(path))
+            and not is_test(path) and not is_harness(path))
 
 
 def is_checked(path: Path | str, extensions: set[str]) -> bool:
     """A file the linters read: right extension, not vendored, not a test."""
     path = rel(path)
     return (path.suffix in extensions and not is_test(path)
-            and not any(part in SKIP_DIRS for part in path.parts) and not is_vendored(path))
+            and not any(part in SKIP_DIRS for part in path.parts))
 
 
 def walk(extensions: set[str]) -> list[Path]:

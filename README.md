@@ -106,47 +106,6 @@ Everything poise enforces is data in `poise.json`. To change a rule, edit it. No
 | `make gc` | Reports finished plans, stale docs and broken links |
 | Say `upgrade harness` | Updates the harness to a newer poise. Your rules and docs are kept. `poise upgrade` in your terminal does it too, and `poise doctor` lists what is missing |
 
-### More rules: slop-guard
-
-poise checks which parts of your code may use which, and your style limits. [slop-guard](https://github.com/gcuder/slop-guard) checks the code itself: an input typed `Any`, a cast nothing verified, an exception swallowed in silence, the same block copied twice. It is a separate project, for Python, TypeScript and JavaScript.
-
-```bash
-npx skills add gcuder/slop-guard
-```
-
-Then say in your agent:
-
-```
-set up slop-guard
-```
-
-It copies its rules into your repo. poise runs them with your linter, after every edit and before every commit, and each finding says what to do instead:
-
-```
-app/db/models.py:4:19: no-any-parameters Parameter `payload` leaves input
-unparsed. Accept a named domain type and validate the payload at the I/O
-boundary before calling this function.
-```
-
-A harness you generate afterwards picks the rules up by itself. If you have one already, say `upgrade harness`.
-
-<details>
-<summary>How the two work together</summary>
-
-<br>
-
-| | |
-|---|---|
-| The rules | Belong to slop-guard. They are copied into `tools/`, and are yours to read and change |
-| Running them | `checks` in `poise.json` holds the command, next to your formatter and linter |
-| The copied files | Listed under `vendored` in `poise.json`. No check runs on them, and they never count towards a plan |
-| If they do not run | `poise doctor` says so, and prints the line to add to `poise.json` |
-| Old code | Every finding in an edited file is reported, old ones too. On a large codebase, clean up first or start with fewer rule groups |
-
-The Python rules are written for Python 3.12+. The TypeScript and JavaScript rules run through [Oxlint](https://oxc.rs).
-
-</details>
-
 ### See it all in your browser
 
 The [dashboard](dashboard/) shows your docs, plans, findings and rules, for all your projects and their worktrees. Review a plan there, or change `poise.json` in a form that can show the exact change before you save it. Type this in any folder:
@@ -198,7 +157,6 @@ All four agents get the same behaviour from the same scripts.
 |---|---|
 | Which parts of the code may use which | Python, TypeScript, JavaScript, Go, Rust |
 | File size, logging, naming | Any |
-| [slop-guard](#more-rules-slop-guard)'s rules, if you add them | Python, TypeScript, JavaScript |
 | Plans, docs, commit checks | Any |
 
 For a language it cannot read, poise says so. It never reports a check it did not run as passing.

@@ -252,25 +252,6 @@ test('every agent runs the configured format and lint commands through the same 
   assert.match(codex.stderr, /fake lint issue/);
 });
 
-test('no check runs on a file in a vendored directory: not the configured commands, not the style limits', async (t) => {
-  const w = await workspace(t);
-  await w.put('tools/lint.py', 'import sys\nprint("REMEDIATION: fake lint issue")\nsys.exit(1)\n');
-  await configure(w.root, (c) => {
-    c.checks = [{ extensions: ['.py'], command: 'python3', args: ['tools/lint.py', '{file}'] }];
-    c.vendored = ['tools/slop_guard'];
-  });
-  await w.put('tools/slop_guard/cli.py', 'print("a finding")\n');
-  await w.put('app/services/own.py', 'print("ours")\n');
-  const copied = w.hook('.claude/hooks/post_write.sh', { tool_input: { file_path: join(w.root, 'tools/slop_guard/cli.py') } });
-  assert.deepEqual([copied.status, copied.stderr], [0, '']);
-  const own = w.hook('.claude/hooks/post_write.sh', { tool_input: { file_path: join(w.root, 'app/services/own.py') } });
-  assert.equal(own.status, 2);
-  assert.match(own.stderr, /fake lint issue[\s\S]*Banned logging call: print\(\)/);
-  const style = spawnSync('python3', ['scripts/check_style.py'], { cwd: w.root, encoding: 'utf8' });
-  assert.match(style.stdout, /app\/services\/own\.py:1/);
-  assert.doesNotMatch(style.stdout, /slop_guard/);
-});
-
 // ── OpenCode ────────────────────────────────────────────────────────────────
 
 async function opencode(t, config = {}) {
