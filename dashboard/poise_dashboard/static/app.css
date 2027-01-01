@@ -30,7 +30,7 @@ main:focus, .doc:focus { outline: none; }
 /* ── the side ───────────────────────────────────────────────────────────── */
 #side { display: flex; flex-direction: column; gap: 4px; overflow-y: auto; padding: 18px 14px; border-right: 1px solid var(--line); background: var(--plane); scrollbar-width: none; }
 .brand, .brand a { display: flex; align-items: center; gap: 9px; color: var(--ink); font-size: 22px; line-height: 1.4; } .brand a:hover, a.brand:hover { text-decoration: none; }
-.brand b { font-weight: 700; } .brand > .icon, .brand a > .icon { width: 25px; height: 25px; color: var(--link); }
+.brand b { font-weight: 700; }
 #side .brand { justify-content: space-between; padding: 4px 2px 8px 9px; }
 .project { position: relative; display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); font-weight: 550; }
 .project:hover { border-color: var(--axis); } .project .icon { color: var(--ink-2); pointer-events: none; } .project .icon:last-child { width: 15px; margin-left: auto; }
