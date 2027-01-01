@@ -159,6 +159,14 @@ label { display: block; margin-bottom: 4px; font-weight: 600; }
 .plain.cancel { color: var(--bad-text); }
 .quiet { color: var(--ink-2); }
 #alert { position: fixed; z-index: 5; top: 14px; left: 50%; transform: translateX(-50%); width: max-content; max-width: min(640px, calc(100vw - 24px)); padding: 9px 16px; border: 1px solid var(--loss); border-radius: 10px; background: var(--loss-wash); color: var(--bad-text); font-size: 14px; font-weight: 500; }
+/* What became of the revision before: the reviewer's comments, and text that is gone. */
+.answer { display: grid; grid-template-columns: 104px minmax(0, 1fr); gap: 4px 14px; align-items: baseline; padding: 12px 0; border-bottom: 1px solid var(--line); width: 100%; font-size: 15px; }
+.answer:last-child { border-bottom: 0; } button.answer:hover b { text-decoration: underline; text-underline-offset: 2px; }
+.answer .pill { justify-self: start; } .answer b { font-weight: 600; white-space: pre-wrap; overflow-wrap: anywhere; }
+.answer span > span { display: block; margin-top: 2px; color: var(--ink-2); font-size: 14px; overflow-wrap: anywhere; }
+.was { color: var(--ink-2); font-size: 14px; white-space: pre-line; overflow-wrap: anywhere; }
+.was s { text-decoration-color: var(--axis); } .was > b { font-weight: 600; }
+.pop .was { margin: 0 0 10px; max-height: 130px; overflow: auto; }
 .broken { max-width: 60ch; margin: 15vh auto; padding: 0 24px; }
 @media (max-width: 720px) {
   #doc { gap: 38px; padding-bottom: 170px; }
@@ -301,6 +309,9 @@ function addComment() {
 const same = (target) => [...at("doc").querySelectorAll(`[data-target="${CSS.escape(target)}"]`)];
 async function goTo(target) {
   if (ui.back) { ui.back = null; draw(); }
+  show(target);
+}
+function show(target) {
   same(target)[0]?.scrollIntoView({ block: "center", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
 }
 async function decide(decision) {
@@ -407,6 +418,18 @@ function table(item) {
   const kind = `cells${item.header.length === 2 ? " wide" : ""}`, set = (node) => { node.style.setProperty("--columns", item.header.length); return node; };
   return card("rows", set(heads(kind, ...item.header)), item.rows.map((row) => set(line("div", row, row.cells.join(" | "), `row ${kind}`, row.cells.map((cell) => el("span", {}, inline(cell)))))));
 }
+/** The comments on the revision before, each with what became of the place it points at. */
+function answers(view) {
+  const states = { changed: ["Changed", "new"], same: ["Still the same", "open"], removed: ["Removed", ""] };
+  const short = (words) => { const flat = tidy(words).replaceAll("\n", ", "); return flat.length > 220 ? `${flat.slice(0, 220)}…` : flat; };
+  return view.answered?.length > 0 && el("section", {}, el("h2", {}, `Your comments on revision ${view.shown - 1}`), card("rows", view.answered.map((item) => {
+    const [label, kind] = states[item.state] ?? ["Overall", ""], part = item.target.startsWith("part:");
+    return el(item.at ? "button" : "div", { class: "answer", ...(item.at && { type: "button", title: "Go there", onclick: () => show(item.at) }) }, el("span", { class: `pill ${kind}` }, label),
+      el("span", {}, el("b", {}, item.comment), item.quote && el("span", {}, item.now && item.state === "changed" ? el("s", {}, short(item.quote)) : short(item.quote), part && item.state === "changed" && ". Its figure changed.", part && item.state === "same" && ". Its figure is the same."),
+        item.now && el("span", {}, short(item.now))));
+  })));
+}
+const removed = (section) => section.removed?.length > 0 && el("div", { class: "was" }, el("b", {}, "Removed: "), section.removed.map((words, n) => [n > 0 && "\n", el("s", {}, tidy(words))]));
 // Neighbours of one kind share a card. The text right after a figure is its caption.
 function group(blocks, slug) {
   const out = [];
@@ -444,10 +467,11 @@ function write(view) {
   at("doc").replaceChildren(
     el("header", {}, el("div", { class: "eyebrow" }, [view.repo, `Revision ${view.shown}`, day].filter(Boolean).join(" · ")), el("h1", {}, view.title),
       opening.filter((item) => item === lede).map((item) => { const node = text(item); node.classList.add("lede"); return node; }), tiles(view)),
-    el("section", {}, group(opening.filter((item) => item !== lede))),
+    answers(view) || "",
+    el("section", {}, group(opening.filter((item) => item !== lede)), first && removed(first)),
     ...others.map((section) => {
       const blocks = section.blocks.filter((item) => !nothing(item));
-      return blocks.length ? el("section", {}, line("div", section, section.title, "", el("h2", {}, section.title)), (special[section.slug] ?? group)(blocks, section.slug)) : "";
+      return blocks.length || section.removed?.length ? el("section", {}, line("div", section, section.title, "", el("h2", {}, section.title)), (special[section.slug] ?? group)(blocks, section.slug), removed(section)) : "";
     }),
     el("footer", {}, el("code", {}, view.plan)));
 }
@@ -483,10 +507,12 @@ function dock() {
       : plan.status === "pending" ? [act("second", "Request changes", "changes_requested"), act("main", count ? `Approve with ${count} note${count > 1 ? "s" : ""}` : "Approve", "approved")]
         : el("span", { class: `said ${plan.status}`, role: "status" }, { approved: "Approved", cancelled: "Cancelled", changes_requested: "Being revised" }[plan.status])];
 }
+const before = (target) => plan.sections.flatMap((section) => section.blocks.flatMap((block) => block.rows ?? [block])).find((item) => item.id === target)?.was;
 function popup() {
-  const { target, quote } = ui.chosen;
+  const { target, quote } = ui.chosen, was = before(target);
   return el("div", { class: "pop", id: "pop", role: "dialog", "aria-label": `Comment on ${quote}` },
     el("p", { class: "quote" }, tidy(quote.length > 140 ? `${quote.slice(0, 140)}…` : quote)),
+    was && el("p", { class: "was" }, el("b", {}, "Before: "), tidy(was)),
     (plan.status === "pending" ? ui.comments : plan.feedback).filter((note) => note.target === target).map((note) => el("div", { class: "note" }, el("p", {}, note.comment))),
     open() ? [el("textarea", { id: "comment", "aria-label": "Your comment", value: ui.text[target] || "", oninput: (event) => { ui.text[target] = event.target.value; },
       onkeydown: (event) => { if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) addComment(); } }),

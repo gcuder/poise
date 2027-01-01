@@ -64,8 +64,10 @@ with the `review_plan` tool and `tool_timeout_sec = 1800` (the default of 60
 seconds is too short for a person to read a plan). The plan-gate matcher gains
 the tool's name, so **review the changed hook in `/hooks`** after switching it on.
 
-Codex hooks are not told about plan mode, and it has no documented hook for a
-finished plan. Leave plan mode, let the agent write the plan to
+A plan made in Codex's plan mode cannot open the review by itself. Codex's docs
+list `permission_mode: plan` and the last message for the `Stop` hook, but in a
+live test (Codex 0.180.0) the hook got `default` or `bypassPermissions`, and
+never the plan. Leave plan mode, let the agent write the plan to
 `docs/exec-plans/active/`, and it submits it from there.
 
 The server gets a few extra variables (`BROWSER`, `DISPLAY`, `SSH_CONNECTION`, …)
