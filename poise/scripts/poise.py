@@ -178,7 +178,8 @@ def detect(repo: Path) -> dict:
         },
         "commands": commands,
         "checks": checks,
-        "slop_guard": {"groups": [], "ignore": [], "options": {}, "tests": False},
+        "slop_guard": {"python": {"groups": [], "ignore": [], "options": {}},
+                       "typescript": {"groups": [], "ignore": [], "options": {}}, "tests": False},
         "guard": {"dangerous": [], "secrets": []},
         "plan_gate": {"threshold": 2, "stale_days": 30, "commit": "agent", "review": False},
         "docs": {"frontmatter": True},
@@ -351,9 +352,9 @@ def values(config: dict) -> dict[str, str]:
         labels = ", ".join(f"`{rule['label']}`" for rule in style["banned_logging"])
         style_rules.append(f"- No bare {labels}. {style['logger_hint']}")
     style_rules += [f"- {rule['hint']}" for rule in [*style["naming_rules"], *style["component_rules"]] if rule.get("hint")]
-    slop_groups = slop.Settings.read(config.get("slop_guard")).groups
-    if slop_groups:
-        style_rules.append(f"- slop-guard ({', '.join(slop_groups)}) checks every edit for low-evidence code: no `Any` "
+    slop_on = slop.Settings.read(config.get("slop_guard")).summary()
+    if slop_on:
+        style_rules.append(f"- slop-guard ({slop_on}) checks every edit for low-evidence code: no `Any` "
                            "inputs, unchecked casts or swallowed exceptions. See docs/conventions.md#slop-guard")
 
     shown = [(name, commands.get(name)) for name in ("run", "test", "lint", "typecheck", "format", "deploy")]
@@ -424,17 +425,20 @@ SLOP_DEST = "scripts/slop_guard/"
 
 
 def slop_files(config: dict) -> list[tuple[str, Path]]:
-    """slop-guard's rules, written only while `slop_guard.groups` names a group.
+    """slop-guard's rules, written only while a language in `slop_guard` names a group.
 
     The Python package always comes along: it holds the runner. The Oxlint plugin
-    comes only where the project has TypeScript or JavaScript source.
+    comes where `slop_guard.typescript` names a group, or the project has
+    TypeScript or JavaScript source, so that `check_slop.py --count` can say
+    what its groups would report.
     """
-    if not slop.Settings.read(config.get("slop_guard")).on:
+    settings = slop.Settings.read(config.get("slop_guard"))
+    if not settings.on:
         return []
     keep = lambda path: "__pycache__" not in path.parts and path.suffix != ".pyc"  # noqa: E731
     items = [(SLOP_DEST + path.relative_to(SLOP_PYTHON / "slop_guard").as_posix(), path)
              for path in _under(SLOP_PYTHON / "slop_guard") if keep(path)]
-    if slop.OXLINT_EXTENSIONS & set(config["style"]["source_extensions"]):
+    if settings.typescript.groups or slop.OXLINT_EXTENSIONS & set(config["style"]["source_extensions"]):
         items += [(SLOP_DEST + "oxlint/" + path.relative_to(SLOP_OXLINT).as_posix(), path) for path in _under(SLOP_OXLINT)]
     return items
 
@@ -803,17 +807,21 @@ def cmd_upgrade(args: argparse.Namespace) -> int:
 def slop_issues(repo: Path, config: dict) -> list[str]:
     """What keeps slop-guard from checking what it was switched on for."""
     settings = slop.Settings.read(config.get("slop_guard"))
-    if not settings.on:
-        return []
     issues = []
-    catalog = slop.rule_catalog(SLOP_OXLINT)
-    known = {name for languages in catalog.values() for names in languages.values() for name in names}
-    unknown = sorted((set(settings.ignore) | set(settings.options)) - known)
-    if unknown:
-        issues.append(f"slop_guard: {', '.join(unknown)} is no rule of slop-guard "
-                      "(`python3 scripts/check_slop.py --rules` lists them)")
-    reads_js = slop.OXLINT_EXTENSIONS & set(config["style"]["source_extensions"])
-    if reads_js and any(group in slop.OXLINT_PLUGINS for group in settings.groups):
+    source = set(config["style"]["source_extensions"])
+    for language, known in slop.LANGUAGES.items():
+        chosen = settings.of(language)
+        if not chosen.groups:
+            continue
+        names = {name for rules in slop.rule_names(language, SLOP_OXLINT).values() for name in rules}
+        unknown = sorted((set(chosen.ignore) | set(chosen.options)) - names)
+        if unknown:
+            issues.append(f"slop_guard.{language}: {', '.join(unknown)} is no {known['name']} rule of slop-guard "
+                          "(`python3 scripts/check_slop.py --rules` lists them)")
+        if not known["extensions"] & source:
+            issues.append(f"slop_guard.{language} names groups, but `style.source_extensions` has no {known['name']} "
+                          f"ending ({', '.join(sorted(known['extensions']))}), so no file is checked")
+    if settings.typescript.groups:
         binary = slop.oxlint_binary(repo)
         if binary is None:
             issues.append("slop_guard: oxlint is not installed in this project, so TypeScript and JavaScript files are "
@@ -835,6 +843,9 @@ def _harness_script(repo: Path, name: str):
 
 def cmd_slop(args: argparse.Namespace) -> int:
     """What slop-guard would report here, per group and rule, with or without a harness. Changes nothing."""
+    if args.catalog:
+        print(json.dumps(slop.catalog(SLOP_OXLINT), indent=1, ensure_ascii=False))
+        return 0
     repo = Path(args.repo).resolve()
     config = load(repo) if (repo / "poise.json").exists() else detect(repo)
     settings = slop.Settings.read(config.get("slop_guard"))
@@ -842,21 +853,23 @@ def cmd_slop(args: argparse.Namespace) -> int:
     known = slop.PYTHON_EXTENSIONS | slop.OXLINT_EXTENSIONS
     extensions = known & set(config["style"]["source_extensions"]) if (repo / "poise.json").exists() else known
     files = _harness_script(repo, "_source").walk(set(extensions))
-    found, unread = slop.check_python([f for f in files if f.suffix in slop.PYTHON_EXTENSIONS], slop.everything(settings))
+    every = slop.everything(settings)
+    found, unread = slop.check_python([f for f in files if f.suffix in slop.PYTHON_EXTENSIONS], every.python)
     scripts = [f for f in files if f.suffix in slop.OXLINT_EXTENSIONS]
     # The plugin imports `@oxlint/plugins`, which Node finds from where the plugin file sits: inside the project.
     with tempfile.TemporaryDirectory(prefix=".poise-slop-", dir=repo) as copy:
         plugin = Path(copy) / "oxlint"
         if scripts:
             shutil.copytree(SLOP_OXLINT, plugin)
-        more, problem = slop.check_oxlint(scripts, slop.everything(settings), repo, plugin_dir=plugin)
-    print(slop.count_report([*found, *more], len(files), settings.groups, SLOP_OXLINT))
+        more, problem = slop.check_oxlint(scripts, every.typescript, repo, plugin_dir=plugin)
+    print(slop.count_report([*found, *more], len(files), settings, SLOP_OXLINT))
     if problem:
         print(f"\nNot counted: {len(scripts)} TypeScript / JavaScript file(s). {problem[0].upper()}{problem[1:]}: "
               "add `oxlint` and `@oxlint/plugins` as development dependencies, then run this again.")
     for path, reason in unread:
         print(f"\nNot counted: {path.relative_to(repo)} ({reason}).")
-    print("\nSwitch groups on in `slop_guard.groups` of poise.json, then run init or upgrade.")
+    print("\nSwitch groups on per language in `slop_guard` of poise.json (`python.groups`, `typescript.groups`), "
+          "then run init or upgrade.")
     return 0
 
 
@@ -911,6 +924,8 @@ def main() -> int:
             command.add_argument("--force", action="store_true")
         if name == "upgrade":
             command.add_argument("--dry-run", action="store_true")
+        if name == "slop":
+            command.add_argument("--catalog", action="store_true", help="print every language, group and rule as JSON")
     args = parser.parse_args()
     return args.handler(args)
 

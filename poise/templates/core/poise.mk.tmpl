@@ -12,9 +12,9 @@ check-arch:
 check-style:
 	python3 scripts/check_style.py{{STRUCTURAL_STYLE_TEST_LINE}}
 
-# slop-guard (low-evidence code, code smells). Off until `slop_guard.groups`
-# in poise.json names a group; `python3 scripts/check_slop.py --count` shows
-# what each group would report.
+# slop-guard (low-evidence code, code smells). Off until a language in
+# `slop_guard` of poise.json names a group; `python3 scripts/check_slop.py
+# --count` shows what each group would report.
 check-slop:
 	python3 scripts/check_slop.py
 

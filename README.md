@@ -108,11 +108,14 @@ Everything poise enforces is data in `poise.json`. To change a rule, edit it. No
 
 ### slop-guard
 
-The boundary and style checks look at where code sits and how long it gets. slop-guard looks at the code itself: an input typed `Any`, a cast nothing verified, an exception swallowed in silence, the same block copied twice. Over 100 rules for Python, TypeScript and JavaScript, in groups you switch on:
+The boundary and style checks look at where code sits and how long it gets. slop-guard looks at the code itself: an input typed `Any`, a cast nothing verified, an exception swallowed in silence, the same block copied twice. Over 100 rules for Python, TypeScript and JavaScript, in groups you switch on for each language:
 
 ```json
 {
-  "slop_guard": {"groups": ["evidence", "correctness", "security"]}
+  "slop_guard": {
+    "python":     {"groups": ["evidence", "correctness", "security"]},
+    "typescript": {"groups": ["evidence"]}
+  }
 }
 ```
 
@@ -130,23 +133,24 @@ SLOP VIOLATION app/db/models.py:4
 
 <br>
 
-| Group | What it catches | Languages |
-|---|---|---|
-| `evidence` | Untyped inputs and returns, unchecked casts, swallowed exceptions | Python, TypeScript, JavaScript |
-| `correctness` | Bare `except`, mutable default arguments, shadowed builtins | Python |
-| `security` | `exec` | Python |
-| `maintainability` | `global`, wildcard imports, single-letter names | Python |
-| `readability` | Comparisons to `None` and `True`, loops that should be comprehensions | Python |
-| `performance` | Membership tests against a list or tuple | Python |
-| `smells` | Long methods and parameter lists, large classes, duplicate code | Python, TypeScript, JavaScript |
-| `effect` | Effect service constructors imported directly | TypeScript with Effect |
+| Group | What it catches | `python` | `typescript` (and JavaScript) |
+|---|---|:---:|:---:|
+| `evidence` | Untyped inputs and returns, unchecked casts, swallowed exceptions | 15 rules | 15 rules |
+| `correctness` | Bare `except`, mutable default arguments, shadowed builtins | 20 rules | |
+| `security` | `exec` | 1 rule | |
+| `maintainability` | `global`, wildcard imports, single-letter names | 6 rules | |
+| `readability` | Comparisons to `None` and `True`, loops that should be comprehensions | 15 rules | |
+| `performance` | Membership tests against a list or tuple | 1 rule | |
+| `smells` | Long methods and parameter lists, large classes, duplicate code | 17 rules | 18 rules |
+| `effect` | Effect service constructors imported directly | | 1 rule, with Effect |
 
 | | |
 |---|---|
 | Count first | `python3 scripts/check_slop.py --count` shows what every group would report. `--rules` lists the rules |
 | Old code | Every finding in an edited file is reported, old ones too. Start with the groups that are clean, and clean up for the rest |
-| One rule too many | Name it under `ignore`. Limits go under `options`, such as `{"no-long-parameter-list": {"max_parameters": 5}}` |
-| After changing groups | Say `upgrade harness`. The rules are written to `scripts/slop_guard/`, and removed when you empty the list |
+| One rule too many | Name it under that language's `ignore`. Limits go under its `options`, such as `{"no-long-parameter-list": {"max_parameters": 5}}` |
+| In your browser | The dashboard's settings list every rule by language and group. Search them, switch a group, leave a rule out |
+| After changing groups | Say `upgrade harness`. The rules are written to `scripts/slop_guard/`, and removed when no language names a group |
 | TypeScript and JavaScript | Need `oxlint` and `@oxlint/plugins` in your project. Your own lint configuration is not read or changed |
 
 </details>

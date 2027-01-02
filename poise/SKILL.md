@@ -219,7 +219,9 @@ the user picks rule groups**. Skip this step for a repo in another language.
 
 1. Count first. `poise.py slop --repo <repo>` runs every rule and prints the
    findings per group and rule. It writes nothing.
-2. Show the user the totals per group and ask which groups to switch on:
+2. Show the user the totals per language and group, and ask which groups to
+   switch on for each language. The two are set apart: `evidence` for Python
+   says nothing about `evidence` for TypeScript.
 
    | Group | What it catches | Languages |
    |---|---|---|
@@ -245,10 +247,11 @@ the user picks rule groups**. Skip this step for a repo in another language.
    manager. poise does not use or change the project's lint configuration,
    and the project does not have to lint with oxlint otherwise.
 
-Record as `slop_guard` in `poise.json`: `groups`, plus `ignore` (rules the user
-decided against), `options` (limits, e.g.
-`{"no-long-parameter-list": {"max_parameters": 5}}`) and `tests` (`true` to
-check test files too; they are left out by default).
+Record as `slop_guard` in `poise.json`, one object per language (`python`, and
+`typescript` for TypeScript and JavaScript): its `groups`, plus `ignore` (rules
+the user decided against) and `options` (limits, e.g.
+`{"no-long-parameter-list": {"max_parameters": 5}}`). Beside them `tests`
+(`true` to check test files too; they are left out by default).
 
 Ask about the command guard too: it blocks `rm -rf` on root-like targets,
 `DROP TABLE|DATABASE`, and commands that print `.env` files or secret
@@ -310,7 +313,7 @@ References to seed:
   {{REFERENCES_SEED_SUMMARY or "(none)"}}
 
 slop-guard:
-  {{GROUPS_SWITCHED_ON or "off"}}   ({{N}} findings today in those groups)
+  {{per language: GROUPS_SWITCHED_ON, or "off"}}   ({{N}} findings today in those groups)
 
 Existing commands:
   test:   {{TEST_CMD}}
@@ -361,7 +364,8 @@ Write the confirmed discovery into `<repo>/poise.json` (start from
     {"extensions": [".py"], "command": "ruff", "args": ["format", "{file}"]},
     {"extensions": [".py"], "command": "ruff", "args": ["check", "{file}"]}
   ],
-  "slop_guard": {"groups": ["evidence", "correctness", "security"], "ignore": [], "options": {}, "tests": false},
+  "slop_guard": {"python": {"groups": ["evidence", "correctness", "security"], "ignore": [], "options": {}},
+                 "typescript": {"groups": [], "ignore": [], "options": {}}, "tests": false},
   "guard": {"dangerous": [], "secrets": []},
   "plan_gate": {"threshold": 2, "stale_days": 30, "commit": "agent", "review": false},
   "docs": {"frontmatter": true}
@@ -392,9 +396,10 @@ It validates `poise.json`, then writes:
 - **Managed files** — rewritten by every `upgrade`, never edited by hand:
   `scripts/*.py`, `poise.mk`, `tests/test_architecture.py` and
   `tests/test_style.py` (Python repos), and each agent's adapter files. While
-  `slop_guard.groups` is not empty, also the rules in `scripts/slop_guard/`:
-  the Python checker, and the Oxlint plugin if the repo has TypeScript or
-  JavaScript source. Emptying `groups` and running `upgrade` removes them.
+  a language in `slop_guard` names a group, also the rules in
+  `scripts/slop_guard/`: the Python checker, and the Oxlint plugin if
+  `typescript` names a group or the repo has TypeScript or JavaScript source.
+  Emptying every `groups` and running `upgrade` removes them.
 - **Your files** — written once, never overwritten: `AGENTS.md`, `CLAUDE.md`,
   `docs/**`, `Makefile`, `lefthook.yml`, `WORKFLOW.md` (Codex).
 - **Merged files** — existing content is kept, poise adds its part:
@@ -542,7 +547,7 @@ Install the commit hooks:
 Run the checks (expect violations in existing code — they are useful signal):
   make check
 
-{{Only if slop-guard is on: slop-guard checks <groups>. See what the other groups would report: python3 scripts/check_slop.py --count}}
+{{Only if slop-guard is on: slop-guard checks <language: groups>. See what the other groups would report: python3 scripts/check_slop.py --count}}
 
 {{Only if plan_gate.review is on: Plans open in your browser for approval. Over SSH, run: make review}}
 

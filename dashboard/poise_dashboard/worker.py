@@ -329,21 +329,22 @@ def finding(text: str) -> dict:
 
 def slop_guard() -> dict:
     """What slop-guard finds with the groups switched on, as `make check-slop` does."""
-    found = {"on": False, "groups": [], "files": 0, "violations": [], "notes": []}
+    found = {"on": False, "groups": "", "files": 0, "violations": [], "notes": []}
     try:
         import check_slop
     except ImportError:  # a harness from before slop-guard
         return found
     if not check_slop.ON:
         return found
-    found.update(on=True, groups=[str(group) for group in check_slop.GIVEN.get("groups") or []])
+    found["on"] = True
     if check_slop.runner is None:
         found["notes"] = ["Its rules are not in scripts/slop_guard/ yet. Say “upgrade harness” to your agent."]
         return found
     files = check_slop.source_files()
     findings, blocked, skipped = check_slop.findings(files, check_slop.SETTINGS)
     said = lambda note: note.splitlines()[0].removeprefix("POISE: ")  # noqa: E731
-    found.update(files=len(files), violations=[_named(violation(check_slop.render(item))) for item in findings],
+    found.update(groups=check_slop.SETTINGS.summary(), files=len(files),
+                 violations=[_named(violation(check_slop.render(item))) for item in findings],
                  notes=[said(note) for note in [*blocked, *skipped]])
     return found
 

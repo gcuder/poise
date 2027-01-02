@@ -17,16 +17,26 @@ from pathlib import Path
 AGENTS = ("claude-code", "codex", "opencode", "pi")
 COMMIT_MODES = ("agent", "block")
 # Poise reads these while it writes files. Everything else counts from the next edit on.
-ON_UPGRADE = ("repo_name", "description", "language", "agents", "commands", "plan_gate.review", "slop_guard.groups")
-# The rule groups of slop-guard, as poise's generator knows them (a test compares the two).
-SLOP_GROUPS = ("evidence", "correctness", "maintainability", "readability", "security", "performance", "smells", "effect")
+ON_UPGRADE = ("repo_name", "description", "language", "agents", "commands", "plan_gate.review",
+              "slop_guard.python", "slop_guard.typescript")
+
+
+def _slop_rules() -> dict[str, dict[str, list[str]]]:
+    """Language → group → rule names of slop-guard, from the catalogue the settings page shows."""
+    text = (Path(__file__).parent / "static" / "slop-rules.js").read_text(encoding="utf-8")
+    catalog = json.loads(text[text.index("export default ") + len("export default "):].rstrip().rstrip(";"))
+    return {language["id"]: {group["id"]: [rule["name"] for rule in group["rules"]] for group in language["groups"]}
+            for language in catalog}
+
+
+SLOP_RULES = _slop_rules()
 # AGENTS.md repeats these rules in words, and it is the user's own file.
 IN_PROSE = ("layers", "cross_cutting", "restricted_packages", "forbidden_packages", "style")
 EDITABLE = {
     "repo_name", "description", "language", "agents", "layers", "cross_cutting", "restricted_packages", "forbidden_packages",
     "style.max_file_lines", "style.source_extensions", "style.banned_logging", "style.logger_hint", "style.naming_rules",
     "style.component_rules", "commands.run", "commands.test", "commands.lint", "commands.typecheck", "commands.format",
-    "commands.deploy", "checks", "check_timeout_seconds", "slop_guard.groups", "slop_guard.ignore", "slop_guard.tests",
+    "commands.deploy", "checks", "check_timeout_seconds", "slop_guard.python", "slop_guard.typescript", "slop_guard.tests",
     "guard.dangerous", "guard.secrets", "plan_gate.threshold",
     "plan_gate.stale_days", "plan_gate.commit", "plan_gate.review", "docs.frontmatter",
 }
@@ -163,14 +173,20 @@ def problems(config: dict) -> dict[str, str]:
             note(path, _pattern(pattern) and f"{pattern}: {_pattern(pattern)}")
     slop = config.get("slop_guard")
     if slop is not None and not isinstance(slop, dict):
-        note("slop_guard.groups", "slop_guard must hold groups, ignore and options.")
+        note("slop_guard.python", "slop_guard must hold one entry per language.")
     elif slop is not None:
-        groups, ignore, options = slop.get("groups", []), slop.get("ignore", []), slop.get("options", {})
-        note("slop_guard.groups", _words(groups, empty=True)
-             or ("" if set(groups) <= set(SLOP_GROUPS) else f"Use any of: {', '.join(SLOP_GROUPS)}."))
-        note("slop_guard.ignore", _words(ignore, empty=True))
-        if not isinstance(options, dict) or not all(isinstance(value, dict) for value in options.values()):
-            note("slop_guard.ignore", "slop_guard.options must map a rule name to its options. Fix it in poise.json.")
+        if any(key in slop for key in ("groups", "ignore", "options")):
+            note("slop_guard.python", "Groups and rules are set per language. Fix slop_guard in poise.json.")
+        for language, known in SLOP_RULES.items():
+            path, given = f"slop_guard.{language}", slop.get(language, {})
+            if not isinstance(given, dict):
+                note(path, "Must hold groups, ignore and options.")
+                continue
+            groups, ignore, options = given.get("groups", []), given.get("ignore", []), given.get("options", {})
+            note(path, _words(groups, empty=True) or ("" if set(groups) <= set(known) else f"Use any of these groups: {', '.join(known)}."))
+            note(path, _words(ignore, empty=True) and "The rules left out must be a list of rule names.")
+            if not isinstance(options, dict) or not all(isinstance(value, dict) for value in options.values()):
+                note(path, "options must map a rule name to its options. Fix it in poise.json.")
         if "tests" in slop and not isinstance(slop["tests"], bool):
             note("slop_guard.tests", "Must be on or off.")
     for path, least in (("style.max_file_lines", 1), ("plan_gate.threshold", 0), ("plan_gate.stale_days", 1), ("check_timeout_seconds", 1)):
