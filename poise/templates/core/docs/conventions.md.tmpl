@@ -114,16 +114,17 @@ too long to follow, the same block copied twice. They cover Python, TypeScript
 and JavaScript, and run from `scripts/check_slop.py` after every edit, at
 commit and in `make check`.
 
-Off until `slop_guard.groups` in `poise.json` names a group, and poise's
-upgrade has written the rules to `scripts/slop_guard/`.
+Set per language under `slop_guard` in `poise.json` (`python`, and `typescript`
+for TypeScript and JavaScript). Off until a language names a group, and
+poise's upgrade has written the rules to `scripts/slop_guard/`.
 
 | To | Run or edit |
 |---|---|
 | See every rule, by group | `python3 scripts/check_slop.py --rules` |
 | See what each group would report here | `python3 scripts/check_slop.py --count` |
-| Switch a group on or off | `slop_guard.groups` in `poise.json`, then upgrade the harness |
-| Leave one rule out | `slop_guard.ignore` |
-| Change a limit | `slop_guard.options`, e.g. `{"no-long-parameter-list": {"max_parameters": 5}}` |
+| Switch a group on or off | `slop_guard.python.groups` or `slop_guard.typescript.groups` in `poise.json`, then upgrade the harness |
+| Leave one rule out | `ignore` of that language |
+| Change a limit | `options` of that language, e.g. `{"no-long-parameter-list": {"max_parameters": 5}}` |
 
 Fix a finding in the code: parse a value where it enters the program and pass
 the parsed type on, name the type, split the method. Never widen a type, add

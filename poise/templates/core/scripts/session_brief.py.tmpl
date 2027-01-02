@@ -130,12 +130,15 @@ def slop_note() -> str | None:
         import _config
 
         given = _config.load().get("slop_guard")
-        groups = [str(group) for group in given.get("groups") or []] if isinstance(given, dict) else []
+        given = given if isinstance(given, dict) else {}
+        names = {"python": "Python", "typescript": "TypeScript and JavaScript"}
+        on = [f"{name}: {', '.join(map(str, given[key]['groups']))}" for key, name in names.items()
+              if isinstance(given.get(key), dict) and given[key].get("groups")]
     except Exception:  # the brief must never fail over a note
         return None
-    if not groups:
+    if not on:
         return None
-    return (f"slop-guard is on ({', '.join(groups)}): every edit is checked for low-evidence code, such as `Any` "
+    return (f"slop-guard is on ({'; '.join(on)}): every edit is checked for low-evidence code, such as `Any` "
             "inputs, unchecked casts and swallowed exceptions. Rules: `python3 scripts/check_slop.py --rules`; "
             "how to fix a finding: docs/conventions.md#slop-guard.")
 

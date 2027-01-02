@@ -6,13 +6,16 @@ A parameter typed `Any`, a cast nothing checked, an exception swallowed in
 silence, a method too long to follow, the same block copied twice. Each
 finding says what the code fails to prove and what to do instead.
 
-Off until `slop_guard.groups` in poise.json names a group:
+Set per language in poise.json, and off until a language names a group:
 
   "slop_guard": {
-    "groups":  ["evidence", "correctness", "security"],
-    "ignore":  ["no-runtime-isinstance"],                       # rules left out
-    "options": {"no-long-parameter-list": {"max_parameters": 5}},
-    "tests":   false                                            # also check test files
+    "python": {
+      "groups":  ["evidence", "correctness", "security"],
+      "ignore":  ["no-runtime-isinstance"],                       # rules left out
+      "options": {"no-long-parameter-list": {"max_parameters": 5}}
+    },
+    "typescript": {"groups": ["evidence"], "ignore": [], "options": {}},
+    "tests": false                                                # also check test files
   }
 
 Python files are checked by scripts/slop_guard/ with `ast`, in this process.
@@ -25,7 +28,7 @@ poise's `upgrade` writes both when the groups are switched on.
   check_slop.py FILE...      these files
   check_slop.py --count      findings per group and rule, for every group,
                              whatever poise.json selects; always exit 0
-  check_slop.py --rules      every rule, by group and language
+  check_slop.py --rules      every rule, by language and group
 """
 
 from __future__ import annotations
@@ -46,7 +49,8 @@ except ImportError:  # the rules are written by `upgrade` once the groups are sw
 CONFIG = _config.load()
 GIVEN = CONFIG["slop_guard"] if isinstance(CONFIG.get("slop_guard"), dict) else {}
 SETTINGS = runner.Settings.read(GIVEN) if runner else None
-ON = bool(GIVEN.get("groups"))
+# Readable without the rules too: they are only written once a language names a group.
+ON = any(isinstance(GIVEN.get(name), dict) and GIVEN[name].get("groups") for name in ("python", "typescript"))
 TESTS = GIVEN.get("tests") is True
 SOURCE_EXTENSIONS = set(CONFIG["style"]["source_extensions"])
 MISSING = ("POISE: slop-guard is switched on in poise.json, but its rules are not in scripts/slop_guard/.\n"
@@ -100,11 +104,11 @@ def findings(files: list[Path], settings) -> tuple[list, list[str], list[str]]:
     """Findings in these files, what stopped a check from running, and the files left unread."""
     python = [f for f in files if f.suffix in runner.PYTHON_EXTENSIONS]
     oxlint = [f for f in files if f.suffix in runner.OXLINT_EXTENSIONS]
-    found, unread = runner.check_python(python, settings)
+    found, unread = runner.check_python(python, settings.python)
     skipped = [f"POISE: slop-guard could not read {_source.rel(path)} with Python "
                f"{sys.version_info[0]}.{sys.version_info[1]} ({reason}); it was not checked."
                for path, reason in unread]
-    more, problem = runner.check_oxlint(oxlint, settings, _source.REPO_ROOT,
+    more, problem = runner.check_oxlint(oxlint, settings.typescript, _source.REPO_ROOT,
                                         timeout=float(CONFIG["check_timeout_seconds"]))
     blocked = []
     if problem:
@@ -146,7 +150,7 @@ def count() -> int:
     """Findings per group and rule with every group on: what switching a group on would report."""
     files = source_files()
     found, blocked, skipped = findings(files, runner.everything(SETTINGS))
-    print(runner.count_report(found, len(files), SETTINGS.groups))
+    print(runner.count_report(found, len(files), SETTINGS))
     for note in [*blocked, *skipped]:
         print(f"\n{note}")
     return 0
@@ -162,10 +166,10 @@ def main() -> int:
         if ON:
             print(MISSING)
             return 1
-        print("slop-guard is off: `slop_guard.groups` in poise.json is empty.")
+        print("slop-guard is off: no language in `slop_guard` of poise.json names a group.")
         return 0
     if "--rules" in flags:
-        print(runner.rules_report(SETTINGS.groups))
+        print(runner.rules_report(SETTINGS))
         return 0
     if "--count" in flags:
         return count()
@@ -174,7 +178,7 @@ def main() -> int:
         print("POISE: `slop_guard` in poise.json needs fixing:\n" + "\n".join(f"  - {line}" for line in wrong))
         return 1
     if not ON:
-        print("slop-guard is off: `slop_guard.groups` in poise.json is empty.")
+        print("slop-guard is off: no language in `slop_guard` of poise.json names a group.")
         return 0
     files = [f for f in named if is_checked(f)] if named else source_files()
     found, blocked, skipped = findings(files, SETTINGS)
@@ -190,7 +194,7 @@ def main() -> int:
     if found or blocked:
         return 1
     if not named:
-        print(f"✓ slop-guard: {len(files)} files checked, 0 violations ({', '.join(SETTINGS.groups)}).")
+        print(f"✓ slop-guard: {len(files)} files checked, 0 violations ({SETTINGS.summary()}).")
     return 0
 
 

@@ -32,7 +32,8 @@ template must be added to the right list there, or it will not ship.
 ## slop-guard
 
 The rules live in `templates/slop_guard/` and are copied into a repository only
-while `slop_guard.groups` in its `poise.json` names a group.
+while a language in `slop_guard` of its `poise.json` names a group. Groups, rules
+left out and limits are set per language (`python`, `typescript`).
 
 - `python/slop_guard/` is a package on the standard library alone. One rule per
   module in `rules/<group>/`, each declaring its `group`. `runner.py` runs the
@@ -50,8 +51,14 @@ while `slop_guard.groups` in its `poise.json` names a group.
   sentences: `check_slop.py` prints the second as the `REMEDIATION`. No
   message suggests switching the rule off.
 - Rule tests live in `tests/slop_guard/`, mirroring the templates, and run
-  with `make test`. A new or changed rule needs one. A new group also goes
-  into `SLOP_GROUPS` in the dashboard (a test compares them).
+  with `make test`. A new or changed rule needs one.
+- The dashboard's settings show every language, group and rule from a copy of
+  the catalogue. After adding, renaming or re-describing a rule or a group,
+  regenerate it (a test fails until you do):
+  `python3 poise/scripts/poise.py slop --catalog`, as the `export default` of
+  `dashboard/poise_dashboard/static/slop-rules.js`.
+- Another language is a new entry in `LANGUAGES` of `runner.py` with its
+  groups, a checker the runner can call, and its rules in the catalogue.
 
 The dashboard only reads what a harness offers. A new check or plan rule goes
 into the templates, never into `dashboard/`, which calls the repository's own

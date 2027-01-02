@@ -151,13 +151,13 @@ test('dashboard: documents, plans and findings are what the harness reports', as
   assert.ok(checks.docs.flatMap((group) => group.findings).some((item) => item.code === 'BROKEN_LINK' && item.path === 'docs/references/broken.md'));
 
   // slop-guard is off until a group is named; then its findings are listed with the others.
-  assert.deepEqual(checks.slop, { on: false, groups: [], files: 0, violations: [], notes: [] });
+  assert.deepEqual(checks.slop, { on: false, groups: '', files: 0, violations: [], notes: [] });
   await w.put('app/services/load.py', 'from typing import Any\n\n\ndef load(payload: Any) -> int:\n    return 1\n');
-  await configure(w.root, (c) => { c.slop_guard = { groups: ['evidence'], ignore: [], options: {} }; });
+  await configure(w.root, (c) => { c.slop_guard = { python: { groups: ['evidence'], ignore: [], options: {} }, typescript: { groups: [], ignore: [], options: {} } }; });
   assert.match((await call('api/quality')).json.slop.notes[0], /^Its rules are not in scripts\/slop_guard\/ yet/);
   assert.equal(poiseCli(w.root, 'upgrade').status, 0);
   const slop = (await call('api/quality')).json.slop;
-  assert.deepEqual([slop.on, slop.groups, slop.notes], [true, ['evidence'], []]);
+  assert.deepEqual([slop.on, slop.groups, slop.notes], [true, 'Python: evidence', []]);
   assert.deepEqual(slop.violations.map(({ path, line, text }) => [path, line, text]), [['app/services/load.py', 4, '`no-any-parameters` Parameter `payload` leaves input unparsed.']]);
   assert.match(slop.violations[0].fix, /^Accept a named domain type/);
 });
@@ -203,9 +203,9 @@ test('dashboard: what the settings page accepts, poise accepts', async (t) => {
   const cases = [{}, { agents: ['nobody'] }, { layers: 'db' }, { layers: [1] }, { layers: ['api'] }, { restricted_packages: [{ package: 'x' }] },
     { forbidden_packages: [{ package: 'x' }] }, { style: { ...good.style, banned_logging: [{ pattern: '(' }] } },
     { plan_gate: { ...good.plan_gate, review: 'yes' } }, { checks: [{ command: 'ruff' }] },
-    { slop_guard: 'on' }, { slop_guard: { groups: ['nonsense'] } }, { slop_guard: { groups: 'evidence' } },
-    { slop_guard: { groups: [], ignore: 'no-bare-except' } }, { slop_guard: { groups: [], options: { 'no-long-method': 30 } } },
-    { slop_guard: { groups: ['smells'], tests: 'yes' } }].map((change) => ({ ...good, ...change }));
+    { slop_guard: 'on' }, { slop_guard: { groups: ['evidence'] } }, { slop_guard: { python: { groups: ['effect'] } } }, { slop_guard: { typescript: { groups: 'evidence' } } },
+    { slop_guard: { python: { groups: [], ignore: 'no-bare-except' } } }, { slop_guard: { typescript: { groups: [], options: { 'no-long-method': 30 } } } },
+    { slop_guard: { python: 'evidence' } }, { slop_guard: { python: { groups: ['smells'] }, tests: 'yes' } }].map((change) => ({ ...good, ...change }));
   const script = `import json, sys
 sys.path[:0] = [${JSON.stringify(join(skill, 'scripts'))}]
 import poise
