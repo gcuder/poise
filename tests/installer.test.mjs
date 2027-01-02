@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, writeFile, rm, access } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readdir, writeFile, rm, access } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { repo } from './fixtures.mjs';
 
 test('installer supports Pi agent-dir override, paths with spaces, sync/status/uninstall, and no partial overwrite', async (t) => {
@@ -138,7 +138,7 @@ test('the install line is npx, every place has one version, and nothing is piped
   }
 });
 
-test('the npm package installs poise from its own files, and removes it', async (t) => {
+test('the npm package installs the harness generator and the dashboard from its own files, updates both, and removes both', async (t) => {
   const home = await mkdtemp(join(tmpdir(), 'poise npm '));
   t.after(() => rm(home, { recursive: true, force: true }));
   const version = /^version: "(.+)"$/m.exec(await readFile(join(repo, 'poise/SKILL.md'), 'utf8'))[1];
@@ -161,12 +161,38 @@ test('the npm package installs poise from its own files, and removes it', async 
     await access(join(dest, 'scripts/poise.py'));
     await access(join(dest, 'templates/core/scripts/post_edit.py.tmpl'));
   }
-  const poise = spawnSync(join(home, '.local/bin/poise'), ['--version'], { cwd: home, encoding: 'utf8', env });
-  assert.equal(poise.stdout, `poise ${version}\n`, poise.stderr);
-  // Run again to update: what an older version left behind is gone.
+  const command = join(home, '.local/bin/poise'), dashboard = join(home, '.local/share/poise/poise_dashboard');
+  const said = () => spawnSync(command, ['--version'], { cwd: home, encoding: 'utf8', env });
+  assert.equal(said().stdout, `poise ${version}\n`, said().stderr);
+  // One line installs both parts whole: the harness generator for every agent, and the dashboard.
+  const listed = async (dir) => (await readdir(dir, { recursive: true, withFileTypes: true })).filter((entry) => entry.isFile() && !entry.parentPath.includes('__pycache__')).map((entry) => join(entry.parentPath, entry.name).slice(dir.length)).sort();
+  for (const dest of dests) assert.deepEqual(await listed(dest), await listed(join(repo, 'poise')), dest);
+  assert.deepEqual(await listed(dashboard), await listed(join(repo, 'dashboard/poise_dashboard')));
+  // The installed dashboard starts for a person, and serves its page and what the page loads.
+  const person = { ...env, XDG_CONFIG_HOME: join(home, 'config') };
+  for (const name of ['POISE_AGENT', 'CLAUDECODE', 'CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED', 'CODEX_THREAD_ID', 'SSH_CONNECTION', 'CLAUDE_PROJECT_DIR']) delete person[name];
+  const running = spawn(command, ['--no-browser'], { cwd: home, env: person });
+  t.after(() => running.kill('SIGKILL'));
+  const link = await new Promise((done, fail) => {
+    let text = '', errors = '';
+    running.stderr.on('data', (chunk) => { errors += chunk; });
+    running.stdout.on('data', (chunk) => { text += chunk; const found = /http:\/\/127\.0\.0\.1:\d+/.exec(text); if (found && text.includes('Ctrl-C')) done(found[0]); });
+    running.on('close', () => fail(new Error(`the dashboard ended: ${errors}`)));
+  });
+  assert.match(await (await fetch(`${link}/`)).text(), /<title>Poise<\/title>/);
+  for (const asset of ['/app.js', '/app.css', '/views/settings.js']) assert.equal((await fetch(link + asset)).status, 200, asset);
+  running.kill('SIGTERM');
+  // Run again to update. Both parts are replaced, whichever was older, and what an older version left behind is gone.
+  for (const dest of dests) await writeFile(join(dest, 'SKILL.md'), (await readFile(join(dest, 'SKILL.md'), 'utf8')).replace(`version: "${version}"`, 'version: "1.0.0"'));
+  await writeFile(join(dashboard, '__init__.py'), '__version__ = "1.0.0"\n');
   await writeFile(join(dests[0], 'stale-file'), 'old');
+  await writeFile(join(dashboard, 'stale.py'), 'old');
+  assert.equal(said().stdout, 'poise 1.0.0\n');
   assert.equal(npx().status, 0);
+  assert.equal(said().stdout, `poise ${version}\n`, 'the dashboard is updated');
+  for (const dest of dests) assert.match(await readFile(join(dest, 'SKILL.md'), 'utf8'), new RegExp(`^version: "${version.replaceAll('.', '\\.')}"$`, 'm'), 'and the harness generator');
   await assert.rejects(access(join(dests[0], 'stale-file')));
+  await assert.rejects(access(join(dashboard, 'stale.py')));
   assert.equal(npx('--command').status, 0);
   assert.equal(npx('--help').status, 0);
   assert.match(npx('--help').stdout, /usage: npx poise-harness@latest/);

@@ -29,7 +29,7 @@ You need Python 3.10+, Node.js and one of the four agents.
 npx poise-harness@latest
 ```
 
-This installs the newest poise for your agents, and the `poise` command for you. Then open **your project** in your agent and say:
+This installs both parts of the newest release: poise for your agents, which generates the harness, and the `poise` command with the dashboard for you. Run it again to update both. Then open **your project** in your agent and say:
 
 ```
 generate harness for this repo

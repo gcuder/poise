@@ -12,11 +12,11 @@ if (args.some((arg) => !['--command', '--uninstall'].includes(arg))) {
   const help = args.includes('--help') || args.includes('-h');
   (help ? console.log : console.error)(`usage: npx poise-harness@latest [--command | --uninstall]
 
-Installs poise for Claude Code, OpenCode, Codex and Pi, and the poise command.
-Run it again to update.
+Installs both parts of poise: the harness generator for Claude Code, OpenCode,
+Codex and Pi, and the poise command with the dashboard. Run it again to update both.
 
-  --command     only the poise command, without the skill
-  --uninstall   remove the command and the skill`);
+  --command     only the poise command, without the harness generator
+  --uninstall   remove both`);
   process.exit(help ? 0 : 2);
 }
 
