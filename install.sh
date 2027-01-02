@@ -25,6 +25,7 @@
 #   POISE_SRC=/path/to/checkout sh install.sh   install from a local checkout (npx does this)
 #   POISE_NO_PROFILE=1 sh install.sh        leave the shell's profile alone
 #   sh install.sh --command                 only the command, without the skill
+#   sh install.sh --command --if-newer      the same, unless this version or a newer one is there
 #   sh install.sh --uninstall               remove the command and the three directories
 
 set -eu
@@ -130,7 +131,20 @@ LAUNCHER
   fi
 }
 
+# True when the poise command that is installed has this version, or a newer one.
+current() {
+  mine="$(dirname "$SRC")/dashboard/poise_dashboard/__init__.py"
+  ours && [ -f "$mine" ] && [ -f "$SHARE/poise_dashboard/__init__.py" ] || return 1
+  number() { sed -n 's/^__version__ = "\(.*\)"$/\1/p' "$1" | head -n 1; }
+  awk -v new="$(number "$mine")" -v old="$(number "$SHARE/poise_dashboard/__init__.py")" 'BEGIN {
+    n = split(new, a, "."); split(old, b, ".")
+    for (i = 1; i <= n; i++) { if (a[i] + 0 > b[i] + 0) exit 1; if (a[i] + 0 < b[i] + 0) exit 0 }
+    exit 0 }'
+}
+
 if [ "${1:-}" = "--command" ]; then
+  # --if-newer: for a hook that runs often. It says nothing when there is nothing to do.
+  if [ "${2:-}" = "--if-newer" ] && current; then exit 0; fi
   install_command
   echo "$HINT"
   exit 0

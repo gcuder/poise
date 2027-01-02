@@ -391,6 +391,10 @@ turn it on only if the user wants it. See **Plan review** below.
 python3 <skill>/scripts/poise.py init --repo <repo>
 ```
 
+If its output ends with a line to install the `poise` command, run that line:
+the command opens the dashboard, and it is missing or older than this skill.
+Say in the handoff that you installed it. `upgrade` can end the same way.
+
 It validates `poise.json`, then writes:
 
 - **Managed files** — rewritten by every `upgrade`, never edited by hand:
@@ -550,6 +554,8 @@ Run the checks (expect violations in existing code — they are useful signal):
 {{Only if slop-guard is on: slop-guard checks <language: groups>. See what the other groups would report: python3 scripts/check_slop.py --count}}
 
 {{Only if plan_gate.review is on: Plans open in your browser for approval. Over SSH, run: make review}}
+
+{{Only if you installed the poise command: The dashboard is installed. Type poise in any folder to open it.}}
 
 Try it:
   - Start a fresh agent session: it opens with the POISE HARNESS BRIEF.

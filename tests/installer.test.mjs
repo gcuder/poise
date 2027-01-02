@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, readdir, writeFile, rm, access } from 'node:fs/promises';
+import { cp, mkdtemp, mkdir, readFile, readdir, writeFile, rm, access } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import { repo } from './fixtures.mjs';
+import { repo, baseConfig } from './fixtures.mjs';
 
 test('installer supports Pi agent-dir override, paths with spaces, sync/status/uninstall, and no partial overwrite', async (t) => {
   const home = await mkdtemp(join(tmpdir(), 'poise installer '));
@@ -122,7 +122,7 @@ test('install.sh installs the poise command, finds a Python, and sets up the PAT
 test('the install line is npx, every place has one version, and nothing is piped into a shell', async () => {
   const version = /^version: "(.+)"$/m.exec(await readFile(join(repo, 'poise/SKILL.md'), 'utf8'))[1];
   const pack = JSON.parse(await readFile(join(repo, 'package.json'), 'utf8'));
-  assert.deepEqual([pack.name, pack.version, pack.private, pack.bin], ['poise-harness', version, undefined, { 'poise-harness': 'bin/poise-harness.mjs' }]);
+  assert.deepEqual([pack.name, pack.version, pack.private, pack.bin], ['poise-harness', version, undefined, { 'poise-harness': 'npm/poise-harness.mjs' }]);
   assert.equal(pack.repository.url, 'git+https://github.com/gcuder/poise.git', 'npm checks this against the repository that publishes');
   // Without Node.js: the installer of one release, which installs that release.
   const installer = await readFile(join(repo, 'install.sh'), 'utf8');
@@ -147,11 +147,11 @@ test('the npm package installs the harness generator and the dashboard from its 
   assert.equal(packed.status, 0, packed.stderr);
   const [{ filename, files }] = JSON.parse(packed.stdout);
   const paths = files.map((file) => file.path);
-  for (const path of ['bin/poise-harness.mjs', 'install.sh', 'poise/SKILL.md', 'poise/scripts/poise.py', 'dashboard/poise_dashboard/__main__.py', 'LICENSE']) assert.ok(paths.includes(path), path);
+  for (const path of ['npm/poise-harness.mjs', 'install.sh', 'poise/SKILL.md', 'poise/scripts/poise.py', 'dashboard/poise_dashboard/__main__.py', 'LICENSE']) assert.ok(paths.includes(path), path);
   assert.deepEqual(paths.filter((path) => /^(tests|assets|node_modules|\.github|dashboard\/screenshots)\/|__pycache__|\.test\./.test(path)), [], 'only what an install needs');
   assert.equal(spawnSync('tar', ['-xzf', join(home, filename), '-C', home]).status, 0);
   const env = { ...process.env, HOME: home, ZDOTDIR: '', CODEX_HOME: '', PI_CODING_AGENT_DIR: '', POISE_SRC: '', POISE_REF: 'no-such-ref', POISE_NO_PROFILE: '1', PYTHONPATH: '' };
-  const npx = (...args) => spawnSync('node', [join(home, 'package/bin/poise-harness.mjs'), ...args], { cwd: home, encoding: 'utf8', env });
+  const npx = (...args) => spawnSync('node', [join(home, 'package/npm/poise-harness.mjs'), ...args], { cwd: home, encoding: 'utf8', env });
   const first = npx();
   assert.equal(first.status, 0, first.stdout + first.stderr);
   assert.match(first.stdout, new RegExp(`poise ${version.replaceAll('.', '\\.')} is installed for Claude Code, OpenCode, Codex and Pi\\.`));
@@ -200,4 +200,67 @@ test('the npm package installs the harness generator and the dashboard from its 
   assert.deepEqual([wrong.status, /usage:/.test(wrong.stderr)], [2, true], 'an option it does not know installs nothing');
   assert.equal(npx('--uninstall').status, 0);
   for (const dest of [...dests, join(home, '.local/bin/poise'), join(home, '.local/share/poise')]) await assert.rejects(access(dest));
+});
+
+test('the Claude Code plugin installs the poise command when a session starts, and updates it with the plugin', async (t) => {
+  const home = await mkdtemp(join(tmpdir(), 'poise plugin '));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const version = /^version: "(.+)"$/m.exec(await readFile(join(repo, 'poise/SKILL.md'), 'utf8'))[1];
+  // The plugin is this repository, and Claude Code loads hooks/hooks.json from its root.
+  const hooks = JSON.parse(await readFile(join(repo, 'hooks/hooks.json'), 'utf8')).hooks.SessionStart;
+  assert.deepEqual(hooks.map((entry) => [entry.matcher, entry.hooks.length, entry.hooks[0].type]), [['startup', 1, 'command']]);
+  await assert.rejects(access(join(repo, 'bin')), 'a bin folder at the root would be put on Claude Code\'s PATH, and keeps some of its apps from installing the plugin');
+  const env = { ...process.env, HOME: home, ZDOTDIR: '', SHELL: '/bin/zsh', CLAUDE_PLUGIN_ROOT: repo, POISE_SRC: '', POISE_REF: 'no-such-ref', PYTHONPATH: '' };
+  const start = () => spawnSync('sh', ['-c', hooks[0].hooks[0].command], { cwd: home, encoding: 'utf8', env });
+  const said = () => spawnSync(join(home, '.local/bin/poise'), ['--version'], { encoding: 'utf8', env }).stdout;
+  const stamp = (number) => writeFile(join(home, '.local/share/poise/poise_dashboard/__init__.py'), `__version__ = "${number}"\n`);
+  const first = start();
+  assert.equal(first.status, 0, first.stderr);
+  assert.match(first.stdout, /^installed .*\/\.local\/bin\/poise\n.* is not on your PATH\./, 'Claude reads this, and can pass it on');
+  assert.equal(said(), `poise ${version}\n`);
+  // Only the command: the plugin is the skill already, and a hook leaves the shell's profile alone.
+  await assert.rejects(access(join(home, '.claude/skills/poise')));
+  await assert.rejects(access(join(home, '.zshrc')));
+  assert.deepEqual([start().stdout, start().status], ['', 0], 'nothing to do, nothing said');
+  await stamp('2.2.9');
+  assert.match(start().stdout, /^installed /, 'an updated plugin updates the command');
+  assert.equal(said(), `poise ${version}\n`);
+  await stamp('99.0.0');
+  assert.equal(start().stdout, '', 'a newer command, from the install line, is kept');
+  assert.equal(said(), 'poise 99.0.0\n');
+  // A folder that cannot be written does not disturb the session.
+  const nowhere = spawnSync('sh', ['-c', hooks[0].hooks[0].command], { cwd: home, encoding: 'utf8', env: { ...env, HOME: '/dev/null/nowhere' } });
+  assert.equal(nowhere.status, 0);
+});
+
+test('a skill that came alone, as from skills.sh, ends init and upgrade with the line that installs the poise command', async (t) => {
+  const home = await mkdtemp(join(tmpdir(), 'poise alone '));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const version = /^version: "(.+)"$/m.exec(await readFile(join(repo, 'poise/SKILL.md'), 'utf8'))[1];
+  const alone = join(home, '.agents/skills/poise'), project = join(home, 'project');
+  await cp(join(repo, 'poise'), alone, { recursive: true, filter: (source) => !source.includes('__pycache__') });
+  await mkdir(project);
+  await writeFile(join(project, 'poise.json'), JSON.stringify(baseConfig, null, 2));
+  const env = { ...process.env, HOME: home, PYTHONDONTWRITEBYTECODE: '1', POISE_NO_PROFILE: '1' };
+  const run = (skill, ...args) => spawnSync('python3', [join(skill, 'scripts/poise.py'), ...args, '--repo', project], { encoding: 'utf8', env });
+  const line = (out) => /poise command, which opens the dashboard, is missing or older than this poise\. Install it:\n {2}(.+)\n$/.exec(out.stdout)?.[1];
+  // With nothing else around, the package of the same version is the source.
+  const init = run(alone, 'init');
+  assert.equal(init.status, 0, init.stdout + init.stderr);
+  assert.equal(line(init), `npx poise-harness@${version} --command`);
+  assert.equal(line(run(alone, 'upgrade', '--dry-run')), undefined, 'a preview installs nothing, so it asks for nothing');
+  // A plugin, a clone and the npm package have the dashboard next to the skill: it is installed from there.
+  const beside = line(run(join(repo, 'poise'), 'upgrade'));
+  assert.equal(beside, `POISE_SRC="${repo}" sh "${repo}/install.sh" --command`);
+  assert.equal(spawnSync('sh', ['-c', beside], { encoding: 'utf8', env }).status, 0);
+  assert.equal(spawnSync(join(home, '.local/bin/poise'), ['--version'], { encoding: 'utf8', env }).stdout, `poise ${version}\n`);
+  // Once the command is there and not older, nothing more is said, by either skill.
+  for (const skill of [alone, join(repo, 'poise')]) assert.equal(line(run(skill, 'upgrade')), undefined);
+  await writeFile(join(home, '.local/share/poise/poise_dashboard/__init__.py'), '__version__ = "1.0.0"\n');
+  assert.equal(line(run(alone, 'upgrade')), `npx poise-harness@${version} --command`, 'an updated skill updates the command');
+  // Another program of this name is left alone.
+  await writeFile(join(home, '.local/bin/poise'), '#!/bin/sh\necho somebody else\n', { mode: 0o755 });
+  assert.equal(line(run(alone, 'upgrade')), undefined);
+  // The skill tells the agent to run the line.
+  assert.match(await readFile(join(repo, 'poise/SKILL.md'), 'utf8'), /ends with a line to install the `poise` command, run that line/);
 });

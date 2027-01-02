@@ -47,14 +47,14 @@ generate harness for this repo
 
 | | |
 |---|---|
-| Claude Code plugin | `claude plugin marketplace add gcuder/poise`, then `claude plugin install poise@poise` |
-| [skills.sh](https://skills.sh/gcuder/poise) | `npx skills add gcuder/poise` |
+| Claude Code plugin | `claude plugin marketplace add gcuder/poise`, then `claude plugin install poise@poise`. The `poise` command is installed when your next session starts, and updated with the plugin |
+| [skills.sh](https://skills.sh/gcuder/poise) | `npx skills add gcuder/poise`. Your agent installs the `poise` command the first time it generates or upgrades a harness |
 | Without Node.js | `curl -fsSLO https://raw.githubusercontent.com/gcuder/poise/2.3.0/install.sh`, then `sh install.sh`. This installs release 2.3.0 |
 | From a clone | `make install`, later `make sync` after a `git pull` |
 | Update | Run the install line again: it always gets the newest release. Then run `poise upgrade` in your projects |
 | Remove | `npx poise-harness@latest --uninstall`, or `make uninstall` from a clone |
 
-The installer copies one folder, `poise/`, into `~/.claude/skills/` (Claude Code and OpenCode), `~/.codex/skills/` and `~/.pi/agent/skills/`, and the `poise` command into `~/.local/bin/`. If that folder is not on your `PATH`, it adds one line to your shell's profile. The plugin and skills.sh install the skill only: run the install line to get the command too. Restart Codex afterwards; in Pi run `/reload`.
+The installer copies one folder, `poise/`, into `~/.claude/skills/` (Claude Code and OpenCode), `~/.codex/skills/` and `~/.pi/agent/skills/`, and the `poise` command into `~/.local/bin/`. If that folder is not on your `PATH`, it adds one line to your shell's profile. Every way installs both parts. The plugin does not change your shell's profile. Restart Codex afterwards; in Pi run `/reload`.
 
 </details>
 

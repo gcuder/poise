@@ -24,10 +24,10 @@
   "author": "gcuder",
   "type": "module",
   "bin": {
-    "poise-harness": "bin/poise-harness.mjs"
+    "poise-harness": "npm/poise-harness.mjs"
   },
   "files": [
-    "bin/",
+    "npm/",
     "install.sh",
     "poise/",
     "dashboard/poise_dashboard/",
