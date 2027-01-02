@@ -125,6 +125,19 @@ files). People get a new version once it is on npm:
 The workflow signs in to npm as a trusted publisher, with no token: the
 package's settings on npmjs.com name this repository and `publish.yml`.
 
+Every way to install brings both parts, the skill and the `poise` command
+with the dashboard:
+
+- The npx line and `install.sh` copy both.
+- The Claude Code plugin is this whole repository, so `hooks/hooks.json`
+  installs the command from it when a session starts (`install.sh --command
+  --if-newer`). Nothing at the root may be called `bin/`: Claude Code puts
+  such a folder on its PATH, and some of its apps refuse the plugin. The npm
+  launcher is therefore in `npm/`.
+- skills.sh copies `poise/` alone. `poise.py init` and `upgrade` then end with
+  the line that installs the command (`command_line()`), and `SKILL.md` tells
+  the agent to run it.
+
 ## Testing
 
 Run with Node.js 22.19+ and Python 3.10+:

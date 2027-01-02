@@ -1,0 +1,17 @@
+{
+  "description": "Installs the poise command, which opens the dashboard, from this plugin's own files, and updates it when the plugin is updated. It does nothing when that version or a newer one is installed.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "POISE_SRC=\"${CLAUDE_PLUGIN_ROOT}\" POISE_NO_PROFILE=1 sh \"${CLAUDE_PLUGIN_ROOT}/install.sh\" --command --if-newer || true",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -739,6 +739,31 @@ def _report(out: dict[str, list[str]], dry: bool) -> None:
         print(f"NOTE: {note}")
 
 
+def command_line() -> str:
+    """How to install the `poise` command, with the dashboard, when it is missing or older than this skill."""
+    home = Path.home()
+    launcher, package = home / ".local/bin/poise", home / ".local/share/poise/poise_dashboard/__init__.py"
+    try:
+        if launcher.exists() and "poise_dashboard" not in launcher.read_text(errors="replace"):
+            return ""  # another program has this name, and is left alone
+        found = re.search(r'^__version__ = "([^"]+)"', package.read_text(), re.MULTILINE)
+    except OSError:
+        found = None
+    numbers = lambda text: tuple(int(part) for part in re.findall(r"\d+", text)[:3])  # noqa: E731
+    if found and launcher.exists() and numbers(found.group(1)) >= numbers(version()):
+        return ""
+    root = SKILL.parent  # a plugin, a clone and the npm package have the dashboard next to the skill
+    if (root / "install.sh").is_file() and (root / "dashboard/poise_dashboard").is_dir():
+        return f'POISE_SRC="{root}" sh "{root}/install.sh" --command'
+    return f"npx poise-harness@{version()} --command"
+
+
+def _command() -> None:
+    line = command_line()
+    if line:
+        print(f"\nThe poise command, which opens the dashboard, is missing or older than this poise. Install it:\n  {line}")
+
+
 def _todo(repo: Path) -> int:
     pending = unfilled(repo)
     if pending:
@@ -779,6 +804,7 @@ def cmd_init(args: argparse.Namespace) -> int:
     _report(apply(repo, config, force=args.force), False)
     _todo(repo)
     print(f"\nHarness {version()} written. Next: fill the placeholders above, then `poise.py doctor --repo {repo}`.")
+    _command()
     return 0
 
 
@@ -801,6 +827,8 @@ def cmd_upgrade(args: argparse.Namespace) -> int:
     before = config.get("poise_version") or "unknown"
     _report(apply(repo, config, force=args.force, dry=args.dry_run), args.dry_run)
     print(f"\n{'Would upgrade' if args.dry_run else 'Upgraded'} harness {before} → {version()}.")
+    if not args.dry_run:
+        _command()
     return 0
 
 
