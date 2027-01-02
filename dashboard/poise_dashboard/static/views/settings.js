@@ -5,6 +5,7 @@ import { dialog, el, icon, plural, toast } from "../dom.js";
 import { post } from "../api.js";
 import { at, join, split } from "../model.js";
 import { callout, empty, heading, way, ways } from "../parts.js";
+import { ruleBrowser } from "./slop.js";
 
 const edits = new Map(), errors = new Map();
 let digest = "", saved = null, sought = ""; // saved: what the server said, until the next edit or page
@@ -15,12 +16,6 @@ const clear = () => { edits.clear(); errors.clear(); };
 const AGENTS = [["claude-code", "Claude Code"], ["codex", "Codex"], ["opencode", "OpenCode"], ["pi", "Pi"]];
 const COMMANDS = [["run", "Run"], ["test", "Test"], ["lint", "Lint"], ["typecheck", "Check types"], ["format", "Format"], ["deploy", "Deploy"]];
 const KINDS = [["class", "Classes"], ["function", "Functions"], ["filename", "File names"]];
-// slop-guard's rule groups: key, name, and what the group catches in which languages.
-const SLOP_GROUPS = [["evidence", "Evidence", "Untyped inputs and returns, unchecked casts, swallowed exceptions. Python, TypeScript and JavaScript."],
-  ["correctness", "Correctness", "Code that misbehaves at runtime: bare except, mutable defaults, shadowed builtins. Python."], ["security", "Security", "Calls to exec. Python."],
-  ["maintainability", "Maintainability", "global, wildcard imports, single-letter names. Python."], ["readability", "Readability", "Comparisons to None and True, loops that should be comprehensions. Python."],
-  ["performance", "Performance", "Membership tests against a list or tuple. Python."], ["smells", "Code smells", "Long methods and parameter lists, large classes, duplicate code. Python, TypeScript and JavaScript."],
-  ["effect", "Effect services", "Service constructors imported directly. TypeScript with Effect."]];
 const and = (list, word = "and") => list.join(", ").replace(/, ([^,]*)$/, ` ${word} $1`);
 
 // What can be set. A block is a heading with its fields; a list of rows is edited in a dialog, one row at a time.
@@ -49,10 +44,9 @@ const GROUPS = [["General", [
       columns: [{ key: "glob", label: "In files", placeholder: "app/services/*.py" }, { key: "check", label: "Applies to", kind: "choice", options: KINDS, fallback: "class" }, { key: "symbol_regex", label: "Regular expression it must match" }, { key: "hint", label: "Message when it does not" }] },
     { path: "style.component_rules", title: "Required code", add: "Add rule", none: "No required snippets configured.", over: "Required code", name: (row) => row.glob, text: (row) => `Must contain ${row.required}. ${row.hint ?? ""}`, blank: { glob: "", required: "", hint: "" },
       columns: [{ key: "glob", label: "In files" }, { key: "required", label: "Regular expression for the code they must contain" }, { key: "hint", label: "Message when it is missing" }] }] },
-  { id: "slop", sign: "ban", title: "slop-guard", lede: "Rules against code that proves less than it could, for Python, TypeScript and JavaScript. Off until a group is enabled.", blocks: [
-    { title: "Rule groups", hint: "Every finding in an edited file is reported, old ones too. Start with the groups that find nothing.", fields: [{ path: "slop_guard.groups", kind: "switches", label: "Rule groups", options: SLOP_GROUPS }] },
-    { title: "Exceptions", fields: [{ path: "slop_guard.ignore", kind: "words", label: "Rules left out", hint: "Names of rules that are not checked.", placeholder: "no-runtime-isinstance" },
-      { path: "slop_guard.tests", kind: "toggle", label: "Check test files", hint: "Tests are left out unless this is on." }], ways: [["#/quality?at=slop", "View slop-guard findings"]] }] }]],
+  { id: "slop", sign: "ban", title: "slop-guard", lede: "Rules against code that proves less than it could: an untyped input, an unchecked cast, a swallowed exception. Switch groups on per language. Every finding in an edited file is reported, old ones too.", blocks: [
+    { kind: "rules", title: "Rules", fields: [{ path: "slop_guard.python", label: "Python rule groups" }, { path: "slop_guard.typescript", label: "TypeScript and JavaScript rule groups" }] },
+    { title: "Scope", fields: [{ path: "slop_guard.tests", kind: "toggle", label: "Check test files", hint: "Tests are left out unless this is on." }], ways: [["#/quality?at=slop", "View slop-guard findings"]] }] }]],
 ["Agent workflow", [
   { id: "plans", sign: "list-checks", title: "Plan approval", lede: "Set when an agent must stop and ask for approval.", blocks: [
     { fields: [{ path: "plan_gate.threshold", kind: "number", label: "Files allowed without a plan", unit: "files", hint: "An agent can edit this many source files in one task. The next one requires a plan." },
@@ -232,13 +226,10 @@ export function settings({ repo, refresh, query }, id) {
     }
   }
   const beside = (field) => ["toggle", "choice", "number"].includes(field.kind);
-  /** One switch per option, for a list that holds the options switched on, in the order they are offered. */
-  const switches = (field) => el("div", { class: "form" }, field.options.map(([key, name, hint]) => el("div", { class: "setting beside" }, el("div", { class: "about" }, el("p", { class: "name" }, name), hint && el("p", { class: "sub" }, hint)),
-    el("div", {}, el("input", { type: "checkbox", role: "switch", class: "switcher", checked: (now(field.path) ?? []).includes(key), disabled: locked, "aria-label": name,
-      onchange: (event) => { const on = now(field.path) ?? []; set(field.path, field.options.map(([other]) => other).filter((other) => (other === key ? event.target.checked : on.includes(other)))); } })))), wrong(field.path));
-  const show = (field) => (field.kind === "switches" ? switches(field) : field.bare || field.kind === "order" ? el("div", {}, control(field), wrong(field.path))
+  const show = (field) => (field.bare || field.kind === "order" ? el("div", {}, control(field), wrong(field.path))
     : el("div", { class: `setting${beside(field) ? " beside" : field.side ? " side" : ""}` }, el("div", { class: "about" }, el("p", { class: "name" }, field.label), field.hint && el("p", { class: "sub" }, field.hint), beside(field) && wrong(field.path)), el("div", {}, control(field), !beside(field) && wrong(field.path))));
   function section(block) {
+    if (block.kind === "rules") return ruleBrowser({ now, set, wrong, locked, extensions: now("style.source_extensions") ?? [] });
     const made = block.path && rows(block);
     return el("section", { class: "block" }, block.title && el("div", { class: "title" }, el("h2", {}, block.title), made?.more), block.hint && el("p", { class: "lede" }, block.hint), made?.host, block.fields && el("div", { class: "form" }, block.fields.map(show)),
       block.ways && ways(block.ways.map(([to, name]) => way(to, name))));
