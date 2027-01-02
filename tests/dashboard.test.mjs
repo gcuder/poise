@@ -409,6 +409,25 @@ test('dashboard: a tab opens as before when the dashboard is hidden, view only, 
   ].map((run) => run()));
 });
 
+test('dashboard: a page that is still asking while the dashboard stops does not bring it back', async (t) => {
+  const w = await workspace(t);
+  await w.put('.poise/reviews/add-search/state.json', '{}');
+  // The long poll of a page runs on a thread of its own, and can say "I show this" once more after the dashboard left.
+  const late = spawnSync('python3', ['-c', `
+import sys
+from pathlib import Path
+from poise_dashboard.projects import Checkout, Projects
+projects, checkout = Projects(None, False), Checkout(Path(sys.argv[1]))
+projects.watching(checkout, "add-search")
+assert checkout.presence.exists(), "shown while it runs"
+projects.leave()
+projects.watching(checkout, "add-search")
+projects.offer()
+assert not checkout.presence.exists(), "a stopped dashboard stays gone, so the agent opens a tab"
+`, w.root], { encoding: 'utf8', env: w.env });
+  assert.equal(late.status, 0, late.stderr);
+});
+
 test('dashboard: started by an agent, it only shows things', async (t) => {
   const w = await workspace(t), { call, text } = await w.start({ CLAUDECODE: '1' });
   await w.put('docs/exec-plans/active/add-search.md', PLAN);

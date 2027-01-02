@@ -196,6 +196,10 @@ class Projects:
         self._projects: list[tuple[Path, list[Checkout]]] = []
         self._looked = 0.0
         self._offered: set[Checkout] = set()
+        # A page's long poll can still run while the dashboard stops. What it says then is
+        # dropped, or an agent would wait for a dashboard that is gone.
+        self._presence = threading.Lock()
+        self._left = False
         self._lock = threading.RLock()
         # Apart, so that a harness that hangs does not keep git from answering.
         self._readers = ThreadPoolExecutor(max_workers=4, thread_name_prefix="read")
@@ -316,23 +320,29 @@ class Projects:
     def offer(self) -> None:
         """A page is on screen and free to show a plan. View only, the dashboard never offers itself."""
         for checkout in [] if self.view_only else self.checkouts():
-            try:
-                checkout.offer()
-                self._offered.add(checkout)
-            except OSError:
-                continue  # read only, or just removed: its plans open in a tab
+            with self._presence:
+                if self._left:
+                    return
+                try:
+                    checkout.offer()
+                    self._offered.add(checkout)
+                except OSError:
+                    continue  # read only, or just removed: its plans open in a tab
 
     def watching(self, checkout: Checkout, slug: str) -> None:
-        if not self.view_only:
-            self._offered.add(checkout)
-            checkout.watching(slug)
+        with self._presence:
+            if not self.view_only and not self._left:
+                self._offered.add(checkout)
+                checkout.watching(slug)
 
     def leave(self) -> None:
-        for checkout in list(self._offered):
-            try:
-                checkout.presence.unlink(missing_ok=True)
-            except OSError:
-                pass
+        with self._presence:
+            self._left = True
+            for checkout in list(self._offered):
+                try:
+                    checkout.presence.unlink(missing_ok=True)
+                except OSError:
+                    pass
         for pool in (self._readers, self._lookers):
             pool.shutdown(wait=False, cancel_futures=True)
 
